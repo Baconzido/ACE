@@ -12,6 +12,7 @@ public sealed class RetradutorLegendasService
     private readonly Func<TrackedEpisode, string, TrackedEpisode> _marcarErroFatal;
     private IDownloaderPort _downloader;
     private string _libraryDir;
+    private string? _tempDownloadsDir;
 
     public RetradutorLegendasService(
         IRepositoryPort repo,
@@ -19,7 +20,8 @@ public sealed class RetradutorLegendasService
         IFileSystemPort fileSystem,
         string libraryDir,
         Func<TrackedEpisode, string, bool, bool, CancellationToken, Task<TrackedEpisode>> executarPosProcessamentoAsync,
-        Func<TrackedEpisode, string, TrackedEpisode> marcarErroFatal)
+        Func<TrackedEpisode, string, TrackedEpisode> marcarErroFatal,
+        string? tempDownloadsDir = null)
     {
         _repo = repo;
         _downloader = downloader;
@@ -27,9 +29,12 @@ public sealed class RetradutorLegendasService
         _libraryDir = libraryDir;
         _executarPosProcessamento = executarPosProcessamentoAsync;
         _marcarErroFatal = marcarErroFatal;
+        _tempDownloadsDir = tempDownloadsDir;
     }
 
     public void DefinirLibraryDir(string novoDir) => _libraryDir = novoDir;
+
+    public void DefinirTempDownloadsDir(string? novoDir) => _tempDownloadsDir = novoDir;
 
     public void DefinirDownloader(IDownloaderPort downloader) => _downloader = downloader;
 
@@ -42,7 +47,7 @@ public sealed class RetradutorLegendasService
 
         if (!string.IsNullOrWhiteSpace(caminhoAntigo)
             && _fs.ArquivoExiste(caminhoAntigo)
-            && CaminhosPipeline.PodeModificarArquivoBiblioteca(caminhoAntigo, ep.RawFilePath, _libraryDir).PodeModificar)
+            && CaminhosPipeline.PodeModificarArquivoBiblioteca(caminhoAntigo, ep.RawFilePath, _libraryDir, _tempDownloadsDir).PodeModificar)
         {
             var candidato = CaminhosPipeline.GerarCaminhoLegendaErrada(caminhoAntigo, _fs);
             try
@@ -66,7 +71,13 @@ public sealed class RetradutorLegendasService
             return _marcarErroFatal(ep, "Arquivo de vídeo não encontrado para retraduzir legenda.");
         }
 
-        var epTrad = ep with { Status = EpisodeStatus.TraduzindoLegenda, ErrorMessage = null };
+        var epTrad = ep with
+        {
+            Status = EpisodeStatus.TraduzindoLegenda,
+            RetryCount = 0,
+            LastAttemptAtUtc = null,
+            ErrorMessage = null,
+        };
         _repo.SalvarEpisodio(epTrad);
         var resultado = await _executarPosProcessamento(epTrad, fontePath, false, usouRenomeado, ct)
             .ConfigureAwait(false);
@@ -92,6 +103,116 @@ public sealed class RetradutorLegendasService
         return resultado;
     }
 
+    /// <summary>Localiza um arquivo backup *_legenda_errada* deixado por retradução interrompida em crash.</summary>
+    public static string? EncontrarBackupLegendaErrada(
+        TrackedEpisode ep,
+        string? canonicalTitle,
+        string libraryDir,
+        IFileSystemPort fs)
+    {
+        if (!string.IsNullOrWhiteSpace(ep.ProcessedFilePath))
+        {
+            var pasta = Path.GetDirectoryName(ep.ProcessedFilePath);
+            var baseNome = Path.GetFileNameWithoutExtension(ep.ProcessedFilePath);
+            var ext = Path.GetExtension(ep.ProcessedFilePath);
+            if (!string.IsNullOrWhiteSpace(pasta) && !string.IsNullOrWhiteSpace(baseNome))
+            {
+                var direto = Path.Combine(pasta, $"{baseNome}_legenda_errada{ext}");
+                if (fs.ArquivoExiste(direto) && fs.ObterTamanhoArquivo(direto) > 0)
+                {
+                    return direto;
+                }
+
+                if (fs.DiretorioExiste(pasta))
+                {
+                    var prefixo = $"{baseNome}_legenda_errada";
+                    var candidato = fs.ListarArquivosRecursivo(pasta)
+                        .Where(p => string.Equals(Path.GetDirectoryName(p), Path.GetFullPath(pasta), StringComparison.OrdinalIgnoreCase)
+                            && Path.GetFileNameWithoutExtension(p).StartsWith(prefixo, StringComparison.OrdinalIgnoreCase)
+                            && BatchFileResolver.EhArquivoVideo(p)
+                            && fs.ObterTamanhoArquivo(p) > 0)
+                        .OrderByDescending(fs.ObterTamanhoArquivo)
+                        .FirstOrDefault();
+                    if (!string.IsNullOrWhiteSpace(candidato))
+                    {
+                        return candidato;
+                    }
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(canonicalTitle) || string.IsNullOrWhiteSpace(libraryDir))
+        {
+            return null;
+        }
+
+        var pastaObra = Path.Combine(libraryDir, CaminhosPipeline.SanitizarNomePasta(canonicalTitle));
+        if (!fs.DiretorioExiste(pastaObra))
+        {
+            return null;
+        }
+
+        return fs.ListarArquivosRecursivo(pastaObra)
+            .Where(p => BatchFileResolver.EhArquivoVideo(p)
+                && Path.GetFileName(p).Contains("_legenda_errada", StringComparison.OrdinalIgnoreCase)
+                && fs.ObterTamanhoArquivo(p) > 0)
+            .Where(p =>
+            {
+                var limpo = CaminhosPipeline.LimparNomePosRetraducao(p);
+                var num = BatchFileResolver.ExtrairEpisodioDeArquivo(limpo);
+                return num.HasValue && Math.Abs(num.Value - ep.EpisodeNumber) < 0.001;
+            })
+            .OrderByDescending(fs.ObterTamanhoArquivo)
+            .FirstOrDefault();
+    }
+
+    /// <summary>Restaura o arquivo backup *_legenda_errada* de volta ao destino limpo na Biblioteca.</summary>
+    public static string? RestaurarBackupLegendaErradaSeExistir(
+        TrackedEpisode ep,
+        string? canonicalTitle,
+        string libraryDir,
+        IFileSystemPort fs)
+    {
+        var backupPath = EncontrarBackupLegendaErrada(ep, canonicalTitle, libraryDir, fs);
+        if (string.IsNullOrWhiteSpace(backupPath))
+        {
+            return null;
+        }
+
+        var destinoRestaurado = !string.IsNullOrWhiteSpace(ep.ProcessedFilePath)
+            && !Path.GetFileName(ep.ProcessedFilePath).Contains("_legenda_errada", StringComparison.OrdinalIgnoreCase)
+            ? ep.ProcessedFilePath
+            : CaminhosPipeline.LimparNomePosRetraducao(backupPath);
+
+        if (fs.ArquivoExiste(destinoRestaurado) && fs.ObterTamanhoArquivo(destinoRestaurado) > 0)
+        {
+            if (!string.Equals(Path.GetFullPath(backupPath), Path.GetFullPath(destinoRestaurado), StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    fs.RemoverArquivo(backupPath);
+                }
+                catch
+                {
+                    // Mantém o arquivo restaurado mesmo se o backup não puder ser removido agora.
+                }
+            }
+            return destinoRestaurado;
+        }
+
+        try
+        {
+            fs.MoverArquivo(backupPath, destinoRestaurado, overwrite: true);
+            return fs.ArquivoExiste(destinoRestaurado) && fs.ObterTamanhoArquivo(destinoRestaurado) > 0
+                ? destinoRestaurado
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private async Task<(string? FontePath, bool UsouRenomeado)> ResolverFonteRetraducaoAsync(
         TrackedEpisode ep,
         string? caminhoRenomeado,
@@ -106,8 +227,9 @@ public sealed class RetradutorLegendasService
         {
             var obra = _repo.ObterObra(ep.AnilistId);
             var seasonNum = CoordenadorBatchesService.ObterTemporadaObra(_repo, obra);
-            var candRaw = await _downloader.ObterArquivoEpisodioAsync(ep.TorrentHash, ep.EpisodeNumber, seasonNum, ct)
-                .ConfigureAwait(false);
+            var recapPolicy = obra?.Profile.RecapPolicy ?? RecapPolicy.Ignorar;
+            var candRaw = await _downloader.ObterArquivoEpisodioAsync(
+                ep.TorrentHash, ep.EpisodeNumber, seasonNum, ct, recapPolicy).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(candRaw) && _fs.ArquivoExiste(candRaw))
             {
                 return (candRaw, false);

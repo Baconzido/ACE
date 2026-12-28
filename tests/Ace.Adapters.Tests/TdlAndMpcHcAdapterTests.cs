@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Ace.Adapters.System;
 using Ace.Domain;
+using Ace.Ports;
 
 namespace Ace.Adapters.Tests;
 
@@ -223,5 +224,153 @@ public sealed class TdlAndMpcHcAdapterTests : IDisposable
         Assert.True(idxStart > 1, "Flag /start deve ser enviada após o caminho do vídeo.");
         Assert.Equal("120000", lista[idxStart + 1]);
         Assert.True(idxStart < idxPlay, "No clsid2/mpc-hc, /start <ms> deve preceder /play para garantir seek.");
+    }
+
+    [Fact]
+    public void MpchcRegistryConfigurator_PreservaAcentosEJaponesEmUtf16LeComBomEPulaQuandoEmExecucao()
+    {
+        var pasta = Path.Combine(_tempDir, "mpc_utf16");
+        Directory.CreateDirectory(pasta);
+        var iniPath = Path.Combine(pasta, "mpc-hc64.ini");
+        const string linhaEspecial = "File Name 0=D:\\Animes\\葬送のフリーレン - Episódio 01.mkv";
+        File.WriteAllText(iniPath, $"[Settings]\r\n{linhaEspecial}\r\nEnableWebServer=0\r\n", Encoding.Unicode);
+
+        MpchcRegistryConfigurator.GarantirConfigIniPortatil(pasta);
+
+        var bytes = File.ReadAllBytes(iniPath);
+        Assert.True(bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE, "mpc-hc64.ini deve preservar BOM UTF-16 LE.");
+        var lido = File.ReadAllText(iniPath, Encoding.Unicode);
+        Assert.Contains(linhaEspecial, lido, StringComparison.Ordinal);
+        Assert.Contains("EnableWebServer=1", lido, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TdlCliSidecarAdapter_PassaTituloComHifenUsandoSintaxeFlagIgualValor()
+    {
+        var tdlExe = Path.Combine(_tempDir, "tdl-cli.exe");
+        File.WriteAllBytes(tdlExe, []);
+        var adapter = new TdlCliSidecarAdapter(tdlExe, diretorioBase: _tempDir);
+
+        var req = new PostProcessRequest(@"D:\Temp\01.mkv", @"D:\Biblioteca\Saki", "-Saki-", 101);
+        var args = adapter.MontarArgumentos(req);
+
+        Assert.Contains("--anime-title=-Saki-", args);
+    }
+
+    [Fact]
+    public async Task MpcHcWindowsAdapter_TrataFilepathVazioComoIdleEToleraUrlInvalidaNoIni()
+    {
+        var mpcExe = Path.Combine(_tempDir, "mpc_idle.exe");
+        var video = Path.Combine(_tempDir, "ep_idle.mkv");
+        var ini = Path.Combine(_tempDir, "mpc_idle.ini");
+        File.WriteAllBytes(mpcExe, []);
+        File.WriteAllBytes(video, []);
+        File.WriteAllText(ini, "[Settings]\r\nFile Name 0=http://invalid|url\r\nFile Position 0=12345\r\n");
+
+        var handler = new StubHttpMessageHandler((_, _) =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""<p id="filepath"></p><p id="position">0</p><p id="duration">0</p><p id="state">0</p>""", Encoding.UTF8, "text/html"),
+            });
+
+        using var http = new HttpClient(handler);
+        using var mpc = new MpcHcWindowsAdapter(mpcExe, httpClient: http, processStarter: _ => null);
+        await mpc.ReproduzirAsync(video);
+
+        var st = await mpc.ObterStatusReproducaoAsync();
+        Assert.False(st.IsRunning);
+        Assert.Equal(0, MpcHcWindowsAdapter.LerPosicaoIniPortatil(mpcExe, video));
+    }
+
+    [Fact]
+    public void AceFileLogger_SanitizaCredenciaisERotacionaComWriterPersistente()
+    {
+        var pastaLogs = Path.Combine(_tempDir, "logs_sec");
+        using (var logger = new AceFileLogger(pastaLogs, "INFO"))
+        {
+            logger.RegistrarLinha("12:00:00 [INFO] password=segredo123 api_key: abc999 http://admin:segredo@127.0.0.1:18080");
+        }
+
+        var arqLog = Assert.Single(Directory.GetFiles(pastaLogs, "ace_*.log"));
+        var conteudo = File.ReadAllText(arqLog);
+        Assert.DoesNotContain("segredo123", conteudo, StringComparison.Ordinal);
+        Assert.DoesNotContain("abc999", conteudo, StringComparison.Ordinal);
+        Assert.DoesNotContain("admin:segredo@", conteudo, StringComparison.Ordinal);
+        Assert.Contains("***", conteudo, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("QBITTORRENT_PASSWORD=abc123X")]
+    [InlineData("ANIMESCHEDULE_API_KEY=abc123X")]
+    [InlineData("QbPassword = abc123X")]
+    [InlineData("AnimescheduleApiKey: abc123X")]
+    [InlineData("{\"password\":\"abc123X\"}")]
+    [InlineData("password=\"frase com abc123X\"")]
+    [InlineData("WebUI\\Password_PBKDF2=\"@ByteArray(abc123X)\"")]
+    [InlineData("Authorization: Bearer abc123X")]
+    [InlineData("Authorization: Basic abc123X")]
+    public void SanitizarSegredos_MascaraFormatosUsadosEmEnvJsonECabecalhos(string linha)
+    {
+        var texto = AceFileLogger.SanitizarSegredos($"12:00:00 [INFO] {linha}");
+        Assert.DoesNotContain("abc123X", texto, StringComparison.Ordinal);
+        Assert.StartsWith("12:00:00 [INFO] ", texto, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("[INFO] Ciclo concluído (promovidos=2, buscados=3).")]
+    [InlineData("[ERRO] Senha recusada pelo qBittorrent em http://127.0.0.1:18080")]
+    [InlineData("[INFO] Tradução usou 1500 tokens: ok")]
+    public void SanitizarSegredos_NaoAlteraLinhasSemSegredo(string linha)
+        => Assert.Equal(linha, AceFileLogger.SanitizarSegredos(linha));
+
+    [Fact]
+    public void ConfiguracaoSistemaEResultadoPreparacaoQB_OcultamSegredosNoToString()
+    {
+        var cfg = new ConfiguracaoSistema
+        {
+            QbPassword = "minha-senha-super-secreta",
+            AnimescheduleApiKey = "chave-api-secreta",
+        };
+        var cfgStr = cfg.ToString();
+        Assert.DoesNotContain("minha-senha-super-secreta", cfgStr, StringComparison.Ordinal);
+        Assert.DoesNotContain("chave-api-secreta", cfgStr, StringComparison.Ordinal);
+        Assert.Contains("***", cfgStr, StringComparison.Ordinal);
+
+        var prep = new ResultadoPreparacaoQB("http://127.0.0.1:18080", "ace", "outra-senha-secreta", 18080, "qb.ini");
+        var prepStr = prep.ToString();
+        Assert.DoesNotContain("outra-senha-secreta", prepStr, StringComparison.Ordinal);
+        Assert.Contains("***", prepStr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DetectorFerramentas_IgnoraPySemVenvEPriorizaExeFuncional()
+    {
+        var pasta = Path.Combine(_tempDir, "bin", "TradutorLegendas");
+        Directory.CreateDirectory(pasta);
+        File.WriteAllText(Path.Combine(pasta, "TradutorLegendas26.py"), "print('sem venv')");
+        var exePath = Path.Combine(pasta, "TradutorLegendas.exe");
+        File.WriteAllBytes(exePath, []);
+
+        var det = new DetectorFerramentas(_tempDir, envGetter: _ => null).DetectarTradutor();
+        Assert.True(det.Encontrado);
+        Assert.Equal(Path.GetFullPath(exePath), det.Caminho);
+    }
+
+    [Fact]
+    public async Task WingetCliAdapter_ReconheceCodigoJaInstaladoComoSucesso()
+    {
+        var winget = new WingetCliAdapter((_, _) => Task.FromResult(unchecked((int)0x8A15002B)));
+        Assert.True(await winget.InstalarViaWingetAsync(WingetCliAdapter.WingetIdMpchc));
+    }
+
+    [Fact]
+    public void WindowsSystemLauncher_PermiteApenasHttpsOuHttpLoopbackEUsaAbsoluteUri()
+    {
+        Assert.Null(WindowsSystemLauncher.ValidarENormalizarUrl("http://evil.example.com/phish"));
+        Assert.Null(WindowsSystemLauncher.ValidarENormalizarUrl("file:///C:/Windows/System32/cmd.exe"));
+        Assert.Equal("http://127.0.0.1:18080/", WindowsSystemLauncher.ValidarENormalizarUrl("http://127.0.0.1:18080"));
+        Assert.Equal("http://localhost:18080/", WindowsSystemLauncher.ValidarENormalizarUrl("http://localhost:18080"));
+        Assert.Equal("http://[::1]:18080/", WindowsSystemLauncher.ValidarENormalizarUrl("http://[::1]:18080"));
+        Assert.Equal("https://github.com/a%22b", WindowsSystemLauncher.ValidarENormalizarUrl("https://github.com/a%22b"));
     }
 }

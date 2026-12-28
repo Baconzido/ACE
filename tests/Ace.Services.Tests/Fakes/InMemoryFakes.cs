@@ -61,6 +61,9 @@ public sealed class InMemoryRepositoryFake : IRepositoryPort
     public IReadOnlyList<string> ObterAliases(int anilistId) =>
         _aliases.TryGetValue(anilistId, out var set) ? set.ToList() : [];
 
+    public IReadOnlyDictionary<int, IReadOnlyList<string>> ListarAliasesAgrupados() =>
+        _aliases.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value.ToList().AsReadOnly());
+
     public void SalvarEpisodio(TrackedEpisode ep) => _episodios[ep.EpisodeId] = ep;
 
     public TrackedEpisode? ObterEpisodio(string episodeId) => _episodios.GetValueOrDefault(episodeId);
@@ -246,11 +249,15 @@ public sealed class FakeIndexer : IIndexerPort
 {
     public List<ReleaseCandidate> UltimosLancamentos { get; } = [];
     public Dictionary<string, List<ReleaseCandidate>> PorTermo { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public int ChamadasUltimosLancamentos { get; private set; }
     public int ChamadasBuscaPorTermo { get; private set; }
 
     public Task<IReadOnlyList<ReleaseCandidate>> ObterUltimosLancamentosAsync(
-        int limit = 75, CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<ReleaseCandidate>>(UltimosLancamentos.Take(limit).ToList());
+        int limit = 75, CancellationToken ct = default)
+    {
+        ChamadasUltimosLancamentos++;
+        return Task.FromResult<IReadOnlyList<ReleaseCandidate>>(UltimosLancamentos.Take(limit).ToList());
+    }
 
     public Task<IReadOnlyList<ReleaseCandidate>> BuscarPorTermoAsync(
         string termo, int limit = 50, CancellationToken ct = default)
@@ -337,11 +344,15 @@ public sealed class FakeDownloader : IDownloaderPort
     }
 
     public Task<string?> ObterArquivoEpisodioAsync(
-        string torrentHash, double episodeNumber, int? seasonNumber = null, CancellationToken ct = default)
+        string torrentHash,
+        double episodeNumber,
+        int? seasonNumber = null,
+        CancellationToken ct = default,
+        RecapPolicy recapPolicy = RecapPolicy.Ignorar)
     {
         if (Arquivos.TryGetValue(torrentHash.ToLowerInvariant(), out var lista))
         {
-            return Task.FromResult(BatchFileResolver.ResolverArquivoEpisodio(lista, episodeNumber, seasonNumber)?.FullPath);
+            return Task.FromResult(BatchFileResolver.ResolverArquivoEpisodio(lista, episodeNumber, seasonNumber, recapPolicy)?.FullPath);
         }
         return Task.FromResult<string?>(null);
     }
@@ -375,11 +386,18 @@ public sealed class FakeDownloader : IDownloaderPort
 public sealed class FakePostProcessor(InMemoryFileSystemFake fs) : IPostProcessorPort
 {
     public bool SkipAsOriginalPt { get; set; }
+    public bool FalharTemporariamente { get; set; }
+    public int Chamadas { get; private set; }
 
     public bool EstaDisponivel() => true;
 
     public Task<PostProcessResult> ProcessarEpisodioAsync(PostProcessRequest req, CancellationToken ct = default)
     {
+        Chamadas++;
+        if (FalharTemporariamente)
+        {
+            return Task.FromResult(new PostProcessResult(false, 1, false, true, null, "Erro temporário simulado."));
+        }
         if (SkipAsOriginalPt)
         {
             return Task.FromResult(new PostProcessResult(true, 2, true, false, null));

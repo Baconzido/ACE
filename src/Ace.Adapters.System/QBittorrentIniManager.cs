@@ -114,7 +114,7 @@ public static class QBittorrentIniManager
 
         var novasLinhas = AtualizarLinhasPorSecao(linhas, obrigatorias, somenteSeAusente);
         var conteudo = string.Join('\n', novasLinhas).TrimEnd('\r', '\n') + '\n';
-        var tmp = $"{caminhoIni}.tmp";
+        var tmp = $"{caminhoIni}.{Guid.NewGuid():N}.tmp";
         File.WriteAllText(tmp, conteudo, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         File.Move(tmp, caminhoIni, overwrite: true);
         return caminhoIni;

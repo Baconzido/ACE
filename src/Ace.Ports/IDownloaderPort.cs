@@ -35,7 +35,8 @@ public interface IDownloaderPort
         string torrentHash,
         double episodeNumber,
         int? seasonNumber = null,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        RecapPolicy recapPolicy = RecapPolicy.Ignorar);
 
     Task<bool> EstaConcluidoParaProcessamentoAsync(
         string torrentHash,
@@ -56,4 +57,7 @@ public interface IDownloaderDiagnosticsPort
     Task<DiagnosticoConexaoDownloader> DiagnosticarConexaoAsync(CancellationToken ct = default);
 
     Task<bool> EncerrarAplicacaoAsync(CancellationToken ct = default);
+
+    Task<IReadOnlyList<TorrentStatus>> ListarTodosTorrentsAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<TorrentStatus>>([]);
 }

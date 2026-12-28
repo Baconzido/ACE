@@ -133,7 +133,7 @@ public static class SeletorReleasesService
     /// <summary>Verifica se o candidato atende integralmente à resolução, grupo e codec preferidos.</summary>
     public static bool EhReleaseIdeal(ReleaseCandidate? cand, SearchProfile profile)
     {
-        if (cand is null)
+        if (cand is null || !ReleaseParser.AtendePerfil(cand, profile, estrito: false))
         {
             return false;
         }
@@ -194,6 +194,10 @@ public static class SeletorReleasesService
                 continue;
             }
             var score = ReleaseParser.CalcularPontuacaoPerfil(cand, profile);
+            if (score <= 0)
+            {
+                continue;
+            }
             if (score > melhorScore)
             {
                 melhor = cand;
@@ -251,7 +255,7 @@ public static class SeletorReleasesService
                 continue;
             }
             var score = ReleaseParser.CalcularPontuacaoPerfil(cand, profile);
-            if (score < 0)
+            if (score <= 0)
             {
                 continue;
             }

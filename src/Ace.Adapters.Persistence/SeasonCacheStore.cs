@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Ace.Domain;
 using Ace.Ports;
 
@@ -7,7 +8,20 @@ namespace Ace.Adapters.Persistence;
 /// <summary>Armazenamento local em memória e disco (temporada_cache.json) do catálogo sazonal.</summary>
 public sealed class SeasonCacheStore : ISeasonCachePort
 {
-    private static readonly string[] ExtensoesCapa = [".jpg", ".jpeg", ".png", ".webp"];
+    private static readonly HashSet<string> EstacoesValidas = new(StringComparer.Ordinal)
+    {
+        "WINTER",
+        "SPRING",
+        "SUMMER",
+        "FALL",
+    };
+
+    private static readonly Regex ReArquivoCacheTemporada = new(
+        @"^(?:temporada_cache(?:_(?:WINTER|SPRING|SUMMER|FALL)_\d{4})?|season_[A-Za-z0-9_]+)\.json(?:\.[A-Za-z0-9]+)?(?:\.tmp)?$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private const int AnoMinimoValido = 1950;
+    private const int AnoMaximoValido = 2100;
 
     private readonly string? _cacheFilePath;
     private readonly Dictionary<int, SeasonCatalogEntry> _itens = [];
@@ -31,13 +45,14 @@ public sealed class SeasonCacheStore : ISeasonCachePort
 
     public string? ResolverCaminhoCache(string? season = null, int? year = null)
     {
-        if (!string.IsNullOrEmpty(_cacheFilePath) && season is null && year is null)
+        var (estacaoNorm, anoNorm) = NormalizarEValidarFiltro(season, year);
+        if (!string.IsNullOrEmpty(_cacheFilePath) && estacaoNorm is null && !anoNorm.HasValue)
         {
             return _cacheFilePath;
         }
-        if (!string.IsNullOrWhiteSpace(season) && year.HasValue)
+        if (estacaoNorm is not null && anoNorm.HasValue)
         {
-            var nome = $"temporada_cache_{season.Trim().ToUpperInvariant()}_{year.Value}.json";
+            var nome = $"temporada_cache_{estacaoNorm}_{anoNorm.Value}.json";
             if (!string.IsNullOrEmpty(_capasDir))
             {
                 return Path.Combine(_capasDir, nome);
@@ -77,12 +92,13 @@ public sealed class SeasonCacheStore : ISeasonCachePort
 
     public void Salvar(IEnumerable<SeasonCatalogEntry> itens, string? season = null, int? year = null)
     {
+        var (estacaoNorm, anoNorm) = NormalizarEValidarFiltro(season, year);
         var lista = itens.ToList();
         lock (_sync)
         {
-            if (!string.IsNullOrWhiteSpace(season) && year.HasValue)
+            if (estacaoNorm is not null && anoNorm.HasValue)
             {
-                var chave = (season.Trim().ToUpperInvariant(), year.Value);
+                var chave = (estacaoNorm, anoNorm.Value);
                 _temporadas[chave] = lista;
                 var caminhoTemp = ResolverCaminhoCache(chave.Item1, chave.Item2);
                 if (!string.IsNullOrEmpty(caminhoTemp))
@@ -110,18 +126,19 @@ public sealed class SeasonCacheStore : ISeasonCachePort
         string? season = null,
         int? year = null)
     {
+        var (estacaoNorm, anoNorm) = NormalizarEValidarFiltro(season, year);
         lock (_sync)
         {
-            if (!string.IsNullOrWhiteSpace(season) && year.HasValue)
+            if (estacaoNorm is not null && anoNorm.HasValue)
             {
-                var chave = (season.Trim().ToUpperInvariant(), year.Value);
+                var chave = (estacaoNorm, anoNorm.Value);
                 if (_temporadas.TryGetValue(chave, out var emMemoria) && emMemoria.Count > 0)
                 {
                     return HidratarLista(emMemoria, idsSeguidos);
                 }
             }
 
-            var caminho = ResolverCaminhoCache(season, year);
+            var caminho = ResolverCaminhoCache(estacaoNorm, anoNorm);
             if (string.IsNullOrEmpty(caminho) || !File.Exists(caminho))
             {
                 return [];
@@ -135,9 +152,9 @@ public sealed class SeasonCacheStore : ISeasonCachePort
                     return [];
                 }
                 var hidratados = HidratarLista(brutos, idsSeguidos);
-                if (!string.IsNullOrWhiteSpace(season) && year.HasValue && hidratados.Count > 0)
+                if (estacaoNorm is not null && anoNorm.HasValue && hidratados.Count > 0)
                 {
-                    _temporadas[(season.Trim().ToUpperInvariant(), year.Value)] = hidratados;
+                    _temporadas[(estacaoNorm, anoNorm.Value)] = hidratados;
                 }
                 return hidratados;
             }
@@ -160,7 +177,7 @@ public sealed class SeasonCacheStore : ISeasonCachePort
                 caminhosJson.Add($"{caminhoPrincipal}.tmp");
             }
 
-            var capasRemovidas = LimparCapasEColetarJsons(caminhosJson);
+            ColetarJsonsDeCacheTemporada(caminhosJson);
             var cacheRemovido = RemoverArquivosJson(caminhosJson);
 
             _itens.Clear();
@@ -168,10 +185,36 @@ public sealed class SeasonCacheStore : ISeasonCachePort
 
             return new Dictionary<string, int>(StringComparer.Ordinal)
             {
-                ["capas_removidas"] = capasRemovidas,
+                ["capas_removidas"] = 0,
                 ["cache_temporada_removido"] = cacheRemovido,
             };
         }
+    }
+
+    private static (string? Season, int? Year) NormalizarEValidarFiltro(string? season, int? year)
+    {
+        string? estacaoNorm = null;
+        if (season is not null)
+        {
+            estacaoNorm = season.Trim().ToUpperInvariant();
+            if (!EstacoesValidas.Contains(estacaoNorm))
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(season),
+                    season,
+                    "Estação inválida. Valores aceitos: WINTER, SPRING, SUMMER, FALL.");
+            }
+        }
+
+        if (year.HasValue && (year.Value < AnoMinimoValido || year.Value > AnoMaximoValido))
+        {
+             throw new ArgumentOutOfRangeException(
+                nameof(year),
+                year.Value,
+                $"Ano fora da faixa válida ({AnoMinimoValido}..{AnoMaximoValido}).");
+        }
+
+        return (estacaoNorm, year);
     }
 
     private List<SeasonCatalogEntry> HidratarLista(
@@ -206,30 +249,33 @@ public sealed class SeasonCacheStore : ISeasonCachePort
         return resultado;
     }
 
-    private int LimparCapasEColetarJsons(List<string> caminhosJson)
+    private void ColetarJsonsDeCacheTemporada(List<string> caminhosJson)
     {
-        if (string.IsNullOrEmpty(_capasDir) || !Directory.Exists(_capasDir))
+        var pastas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(_capasDir) && Directory.Exists(_capasDir))
         {
-            return 0;
+            pastas.Add(Path.GetFullPath(_capasDir));
         }
-        var removidas = 0;
-        foreach (var arq in Directory.EnumerateFiles(_capasDir))
+        if (!string.IsNullOrEmpty(_cacheFilePath))
         {
-            var nomeLow = Path.GetFileName(arq).ToLowerInvariant();
-            if (ExtensoesCapa.Any(ext => nomeLow.EndsWith(ext, StringComparison.Ordinal)))
+            var pastaExplicita = Path.GetDirectoryName(Path.GetFullPath(_cacheFilePath));
+            if (!string.IsNullOrEmpty(pastaExplicita) && Directory.Exists(pastaExplicita))
             {
-                if (TentarRemover(arq))
+                pastas.Add(pastaExplicita);
+            }
+        }
+
+        foreach (var pasta in pastas)
+        {
+            foreach (var arq in Directory.EnumerateFiles(pasta))
+            {
+                var nome = Path.GetFileName(arq);
+                if (ReArquivoCacheTemporada.IsMatch(nome))
                 {
-                    removidas++;
+                    caminhosJson.Add(arq);
                 }
             }
-            else if (nomeLow.StartsWith("temporada_cache", StringComparison.Ordinal)
-                && (nomeLow.EndsWith(".json", StringComparison.Ordinal) || nomeLow.EndsWith(".json.tmp", StringComparison.Ordinal)))
-            {
-                caminhosJson.Add(arq);
-            }
         }
-        return removidas;
     }
 
     private static int RemoverArquivosJson(IEnumerable<string> caminhos)
@@ -257,20 +303,25 @@ public sealed class SeasonCacheStore : ISeasonCachePort
 
     private static void GravarJson(string caminho, IReadOnlyList<SeasonCatalogEntry> itens)
     {
+        var abs = Path.GetFullPath(caminho);
+        var tmp = $"{abs}.{Guid.NewGuid():N}.tmp";
         try
         {
-            var pasta = Path.GetDirectoryName(Path.GetFullPath(caminho));
+            var pasta = Path.GetDirectoryName(abs);
             if (!string.IsNullOrEmpty(pasta))
             {
                 Directory.CreateDirectory(pasta);
             }
-            var tmp = $"{caminho}.tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(itens));
-            File.Move(tmp, caminho, overwrite: true);
+            File.Move(tmp, abs, overwrite: true);
         }
         catch
         {
             // Escrita best-effort no cache de temporada.
+        }
+        finally
+        {
+            TentarRemover(tmp);
         }
     }
 

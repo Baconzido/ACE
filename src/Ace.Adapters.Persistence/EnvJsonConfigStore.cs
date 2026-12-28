@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Ace.Domain;
@@ -9,6 +10,7 @@ namespace Ace.Adapters.Persistence;
 /// <summary>Armazenamento desacoplado de .env e preferencias.json com fallback tolerante para chaves OMNIME_*.</summary>
 public sealed class EnvJsonConfigStore : IConfigStorePort
 {
+    private static readonly int[] AtrasosRetryIoMs = [25, 75];
     private static readonly HashSet<string> TemasValidos = new(StringComparer.Ordinal)
     {
         "slate",
@@ -116,13 +118,17 @@ public sealed class EnvJsonConfigStore : IConfigStorePort
                 {
                     continue;
                 }
-                var idx = limpa.IndexOf('=');
-                var chave = limpa[..idx].Trim();
-                var valor = limpa[(idx + 1)..].Trim().Trim('"', '\'');
-                if (!string.IsNullOrEmpty(chave) && !dados.ContainsKey(chave))
+                var idx = linha.IndexOf('=');
+                if (idx <= 0)
                 {
-                    dados[chave] = valor;
+                    continue;
                 }
+                var chave = linha[..idx].Trim();
+                if (!EhChaveEnvSintaticamenteValida(chave) || dados.ContainsKey(chave))
+                {
+                    continue;
+                }
+                dados[chave] = ParseValorEnv(linha[(idx + 1)..]);
             }
         }
         catch
@@ -134,14 +140,24 @@ public sealed class EnvJsonConfigStore : IConfigStorePort
 
     private Dictionary<string, string> MontarMapaEfetivo()
     {
-        var mapa = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> envDisco;
+        Dictionary<string, string> prefsDisco;
+        Dictionary<string, string> overridesCopia;
 
-        foreach (var kv in LerArquivoEnv(_dirProjeto))
+        lock (_sync)
+        {
+            envDisco = LerArquivoEnv(_dirProjeto);
+            prefsDisco = CarregarPreferenciasComoMapa(_dirProjeto);
+            overridesCopia = new Dictionary<string, string>(_overrides, StringComparer.Ordinal);
+        }
+
+        var mapa = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var kv in envDisco)
         {
             mapa[kv.Key] = kv.Value;
         }
 
-        foreach (var kv in CarregarPreferenciasComoMapa(_dirProjeto))
+        foreach (var kv in prefsDisco)
         {
             mapa[kv.Key] = kv.Value;
         }
@@ -164,12 +180,9 @@ public sealed class EnvJsonConfigStore : IConfigStorePort
             }
         }
 
-        lock (_sync)
+        foreach (var kv in overridesCopia)
         {
-            foreach (var kv in _overrides)
-            {
-                mapa[kv.Key] = kv.Value;
-            }
+            mapa[kv.Key] = kv.Value;
         }
 
         // Fallback legado tolerante: mapeia chaves OMNIME_* para ACE_* quando ACE_* estiver ausente.
@@ -243,58 +256,70 @@ public sealed class EnvJsonConfigStore : IConfigStorePort
     public void Salvar(string caminhoEnv, ConfiguracaoSistema config)
     {
         var atualizacoes = SerializarAtualizacoes(config);
+        foreach (var kv in config.Shortcuts)
+        {
+            ValidarSemQuebraDeLinha($"Shortcuts[{kv.Key}]", kv.Key);
+            ValidarSemQuebraDeLinha($"Shortcuts[{kv.Key}]", kv.Value);
+        }
         var atalhosJson = JsonSerializer.Serialize(config.Shortcuts);
+
+        var caminhoAbs = Path.GetFullPath(caminhoEnv);
+        var pastaPai = Path.GetDirectoryName(caminhoAbs);
 
         lock (_sync)
         {
+            var textoEnvExistente = LerTextoExistenteComRetry(caminhoAbs);
+            var linhasExistentes = textoEnvExistente is null
+                ? []
+                : textoEnvExistente.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+            if (linhasExistentes.Length > 0 && string.IsNullOrEmpty(linhasExistentes[^1]))
+            {
+                linhasExistentes = linhasExistentes[..^1];
+            }
+
+            var chavesGravadas = new HashSet<string>(StringComparer.Ordinal);
+            var novasLinhas = new List<string>();
+
+            foreach (var linha in linhasExistentes)
+            {
+                var bruta = linha.Trim();
+                if (!string.IsNullOrEmpty(bruta) && !bruta.StartsWith('#') && linha.Contains('='))
+                {
+                    var chave = linha[..linha.IndexOf('=')].Trim();
+                    if (atualizacoes.TryGetValue(chave, out var novoVal))
+                    {
+                        ValidarChaveEnv(chave);
+                        novasLinhas.Add($"{chave}={FormatarValorEnv(chave, novoVal)}");
+                        chavesGravadas.Add(chave);
+                        continue;
+                    }
+                }
+                novasLinhas.Add(linha);
+            }
+
+            foreach (var kv in atualizacoes)
+            {
+                if (!chavesGravadas.Contains(kv.Key))
+                {
+                    ValidarChaveEnv(kv.Key);
+                    novasLinhas.Add($"{kv.Key}={FormatarValorEnv(kv.Key, kv.Value)}");
+                }
+            }
+
+            EscreverAtomicoComRetry(caminhoAbs, string.Join('\n', novasLinhas) + '\n');
+
+            var prefs = new Dictionary<string, string>(atualizacoes, StringComparer.Ordinal)
+            {
+                ["ACE_SHORTCUTS_JSON"] = atalhosJson,
+            };
+            SalvarPreferenciasMesclando(AcePaths.ObterCaminhoPreferencias(pastaPai ?? _dirProjeto), prefs);
+
             foreach (var kv in atualizacoes)
             {
                 _overrides[kv.Key] = kv.Value;
             }
             _overrides["ACE_SHORTCUTS_JSON"] = atalhosJson;
         }
-
-        var linhasExistentes = File.Exists(caminhoEnv) ? File.ReadAllLines(caminhoEnv) : [];
-        var chavesGravadas = new HashSet<string>(StringComparer.Ordinal);
-        var novasLinhas = new List<string>();
-
-        foreach (var linha in linhasExistentes)
-        {
-            var bruta = linha.Trim();
-            if (!string.IsNullOrEmpty(bruta) && !bruta.StartsWith('#') && linha.Contains('='))
-            {
-                var chave = linha[..linha.IndexOf('=')].Trim();
-                if (atualizacoes.TryGetValue(chave, out var novoVal))
-                {
-                    novasLinhas.Add($"{chave}={FormatarValorEnv(novoVal)}");
-                    chavesGravadas.Add(chave);
-                    continue;
-                }
-            }
-            novasLinhas.Add(linha);
-        }
-
-        foreach (var kv in atualizacoes)
-        {
-            if (!chavesGravadas.Contains(kv.Key))
-            {
-                novasLinhas.Add($"{kv.Key}={FormatarValorEnv(kv.Value)}");
-            }
-        }
-
-        var caminhoAbs = Path.GetFullPath(caminhoEnv);
-        var pastaPai = Path.GetDirectoryName(caminhoAbs);
-        if (!string.IsNullOrEmpty(pastaPai))
-        {
-            Directory.CreateDirectory(pastaPai);
-        }
-        File.WriteAllText(caminhoAbs, string.Join('\n', novasLinhas) + '\n');
-
-        var prefs = new Dictionary<string, string>(atualizacoes, StringComparer.Ordinal)
-        {
-            ["ACE_SHORTCUTS_JSON"] = atalhosJson,
-        };
-        SalvarPreferenciasMesclando(AcePaths.ObterCaminhoPreferencias(pastaPai ?? _dirProjeto), prefs);
     }
 
     public IReadOnlySet<int> ObterAnimesRecolhidos()
@@ -322,14 +347,14 @@ public sealed class EnvJsonConfigStore : IConfigStorePort
         var payload = JsonSerializer.Serialize(ordenados);
         lock (_sync)
         {
+            SalvarPreferenciasMesclando(
+                AcePaths.ObterCaminhoPreferencias(_dirProjeto),
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["ACE_WATCHLIST_RECOLHIDOS"] = payload,
+                });
             _overrides["ACE_WATCHLIST_RECOLHIDOS"] = payload;
         }
-        SalvarPreferenciasMesclando(
-            AcePaths.ObterCaminhoPreferencias(_dirProjeto),
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["ACE_WATCHLIST_RECOLHIDOS"] = payload,
-            });
     }
 
     public void SalvarTema(string tema)
@@ -340,14 +365,14 @@ public sealed class EnvJsonConfigStore : IConfigStorePort
         }
         lock (_sync)
         {
+            SalvarPreferenciasMesclando(
+                AcePaths.ObterCaminhoPreferencias(_dirProjeto),
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["ACE_TEMA"] = tema,
+                });
             _overrides["ACE_TEMA"] = tema;
         }
-        SalvarPreferenciasMesclando(
-            AcePaths.ObterCaminhoPreferencias(_dirProjeto),
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["ACE_TEMA"] = tema,
-            });
     }
 
     private static Dictionary<string, string> CarregarPreferenciasComoMapa(string diretorio)
@@ -391,27 +416,30 @@ public sealed class EnvJsonConfigStore : IConfigStorePort
 
     private static void SalvarPreferenciasMesclando(string caminho, IReadOnlyDictionary<string, string> atualizacoes)
     {
-        var pasta = Path.GetDirectoryName(Path.GetFullPath(caminho));
-        if (!string.IsNullOrEmpty(pasta))
-        {
-            Directory.CreateDirectory(pasta);
-        }
+        var caminhoAbs = Path.GetFullPath(caminho);
+        var textoExistente = LerTextoExistenteComRetry(caminhoAbs);
 
         JsonObject raiz;
-        if (File.Exists(caminho))
+        if (textoExistente is null)
         {
-            try
-            {
-                raiz = JsonNode.Parse(File.ReadAllText(caminho)) as JsonObject ?? [];
-            }
-            catch
-            {
-                raiz = [];
-            }
+            raiz = [];
         }
         else
         {
-            raiz = [];
+            try
+            {
+                var node = JsonNode.Parse(textoExistente);
+                if (node is not JsonObject obj)
+                {
+                    throw new JsonException("A raiz de preferencias.json não é um objeto JSON.");
+                }
+                raiz = obj;
+            }
+            catch (JsonException)
+            {
+                File.Copy(caminhoAbs, $"{caminhoAbs}.corrompido.bak", overwrite: true);
+                raiz = [];
+            }
         }
 
         foreach (var kv in atualizacoes)
@@ -426,35 +454,141 @@ public sealed class EnvJsonConfigStore : IConfigStorePort
             raiz.Remove(proibida);
         }
 
-        var tmp = $"{caminho}.tmp";
-        File.WriteAllText(tmp, raiz.ToJsonString(JsonPrettyOptions));
-        File.Move(tmp, caminho, overwrite: true);
+        EscreverAtomicoComRetry(caminhoAbs, raiz.ToJsonString(JsonPrettyOptions));
+    }
+
+    private static string? LerTextoExistenteComRetry(string caminhoAbs)
+    {
+        for (var tentativa = 0; ; tentativa++)
+        {
+            try
+            {
+                return File.Exists(caminhoAbs) ? File.ReadAllText(caminhoAbs) : null;
+            }
+            catch (FileNotFoundException)
+            {
+                return null;
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return null;
+            }
+            catch (IOException) when (tentativa < AtrasosRetryIoMs.Length)
+            {
+                Thread.Sleep(AtrasosRetryIoMs[tentativa]);
+            }
+        }
+    }
+
+    private static void EscreverAtomicoComRetry(string caminhoAbs, string conteudo)
+    {
+        var pasta = Path.GetDirectoryName(caminhoAbs);
+        if (!string.IsNullOrEmpty(pasta))
+        {
+            Directory.CreateDirectory(pasta);
+        }
+
+        var tmp = $"{caminhoAbs}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, conteudo);
+            for (var tentativa = 0; ; tentativa++)
+            {
+                try
+                {
+                    File.Move(tmp, caminhoAbs, overwrite: true);
+                    return;
+                }
+                catch (IOException) when (tentativa < AtrasosRetryIoMs.Length)
+                {
+                    Thread.Sleep(AtrasosRetryIoMs[tentativa]);
+                }
+            }
+        }
+        finally
+        {
+            if (File.Exists(tmp))
+            {
+                try
+                {
+                    File.Delete(tmp);
+                }
+                catch
+                {
+                    // Ignora falha secundária ao remover arquivo temporário.
+                }
+            }
+        }
     }
 
     private static Dictionary<string, string> SerializarAtualizacoes(ConfiguracaoSistema config) => new(StringComparer.Ordinal)
     {
-        ["ACE_LIBRARY_DIR"] = config.LibraryDir.Trim(),
-        ["ACE_TEMP_DOWNLOADS_DIR"] = config.TempDownloadsDir.Trim(),
-        ["TRADUTOR_EXE_PATH"] = config.TradutorExePath.Trim(),
-        ["TRADUTOR_PYTHON_PATH"] = (config.TradutorPythonPath ?? string.Empty).Trim(),
-        ["MPCHC_EXE_PATH"] = config.MpchcExePath.Trim(),
-        ["QBITTORRENT_URL"] = config.QbUrl.Trim(),
-        ["QBITTORRENT_USERNAME"] = config.QbUsername.Trim(),
-        ["QBITTORRENT_PASSWORD"] = config.QbPassword,
-        ["QBITTORRENT_CATEGORY"] = config.QbCategory.Trim(),
+        ["ACE_LIBRARY_DIR"] = ValidarENormalizarCampo("ACE_LIBRARY_DIR", config.LibraryDir),
+        ["ACE_TEMP_DOWNLOADS_DIR"] = ValidarENormalizarCampo("ACE_TEMP_DOWNLOADS_DIR", config.TempDownloadsDir),
+        ["TRADUTOR_EXE_PATH"] = ValidarENormalizarCampo("TRADUTOR_EXE_PATH", config.TradutorExePath),
+        ["TRADUTOR_PYTHON_PATH"] = ValidarENormalizarCampo("TRADUTOR_PYTHON_PATH", config.TradutorPythonPath),
+        ["MPCHC_EXE_PATH"] = ValidarENormalizarCampo("MPCHC_EXE_PATH", config.MpchcExePath),
+        ["QBITTORRENT_URL"] = ValidarENormalizarCampo("QBITTORRENT_URL", config.QbUrl),
+        ["QBITTORRENT_USERNAME"] = ValidarENormalizarCampo("QBITTORRENT_USERNAME", config.QbUsername),
+        ["QBITTORRENT_PASSWORD"] = ValidarENormalizarCampo("QBITTORRENT_PASSWORD", config.QbPassword, trim: false),
+        ["QBITTORRENT_CATEGORY"] = ValidarENormalizarCampo("QBITTORRENT_CATEGORY", config.QbCategory),
         ["QBITTORRENT_MODO"] = config.QbModo.ToWire(),
-        ["ANIMESCHEDULE_API_KEY"] = (config.AnimescheduleApiKey ?? string.Empty).Trim(),
-        ["QBITTORRENT_EXE_PATH"] = config.QbExePath.Trim(),
-        ["QBITTORRENT_PROFILE_DIR"] = config.QbProfileDir.Trim(),
+        ["ANIMESCHEDULE_API_KEY"] = ValidarENormalizarCampo("ANIMESCHEDULE_API_KEY", config.AnimescheduleApiKey),
+        ["QBITTORRENT_EXE_PATH"] = ValidarENormalizarCampo("QBITTORRENT_EXE_PATH", config.QbExePath),
+        ["QBITTORRENT_PROFILE_DIR"] = ValidarENormalizarCampo("QBITTORRENT_PROFILE_DIR", config.QbProfileDir),
         ["QBITTORRENT_ENCERRAR_AO_SAIR"] = config.QbEncerrarAoSair ? "true" : "false",
         ["ACE_AUTO_DELETE_WATCHED"] = config.AutoDeleteWatchedVideo ? "true" : "false",
         ["ACE_DEV_MODE"] = config.DevMode ? "true" : "false",
         ["ACE_TRANSLATE_SYNOPSES"] = config.AutoTranslateSynopses ? "true" : "false",
         ["ACE_ONBOARDING_DISPENSADO"] = config.OnboardingDispensado ? "true" : "false",
         ["ACE_VERIFICAR_ATUALIZACOES"] = config.VerificarAtualizacoesAuto ? "true" : "false",
-        ["ACE_ATUALIZACAO_IGNORADA"] = config.VersaoAtualizacaoIgnorada.Trim(),
-        ["ACE_TEMA"] = config.Tema.Trim(),
+        ["ACE_ATUALIZACAO_IGNORADA"] = ValidarENormalizarCampo("ACE_ATUALIZACAO_IGNORADA", config.VersaoAtualizacaoIgnorada),
+        ["ACE_TEMA"] = ValidarENormalizarCampo("ACE_TEMA", config.Tema),
     };
+
+    private static string ValidarENormalizarCampo(string chave, string? valor, bool trim = true)
+    {
+        ValidarChaveEnv(chave);
+        var texto = valor ?? string.Empty;
+        ValidarSemQuebraDeLinha(chave, texto);
+        return trim ? texto.Trim() : texto;
+    }
+
+    private static bool EhChaveEnvSintaticamenteValida(string chave)
+    {
+        if (string.IsNullOrWhiteSpace(chave) || chave.Contains('\r') || chave.Contains('\n') || chave.Contains('='))
+        {
+            return false;
+        }
+        for (var i = 0; i < chave.Length; i++)
+        {
+            var ch = chave[i];
+            var ok = i == 0 ? (char.IsAsciiLetter(ch) || ch == '_') : (char.IsAsciiLetterOrDigit(ch) || ch == '_');
+            if (!ok)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void ValidarChaveEnv(string chave)
+    {
+        if (!EhChaveEnvSintaticamenteValida(chave))
+        {
+            throw new ArgumentException($"Nome de chave .env inválido: '{chave}'.", nameof(chave));
+        }
+    }
+
+    private static void ValidarSemQuebraDeLinha(string chave, string? valor)
+    {
+        if (valor is not null && (valor.Contains('\r') || valor.Contains('\n')))
+        {
+            throw new ArgumentException(
+                $"O valor da chave '{chave}' não pode conter quebras de linha (CR/LF).",
+                nameof(valor));
+        }
+    }
 
     private static ModoQBittorrent ResolverQbModo(IReadOnlyDictionary<string, string> mapa, string profileDir)
     {
@@ -494,13 +628,64 @@ public sealed class EnvJsonConfigStore : IConfigStorePort
     private static bool EhChavePermitidaPreferencias(string chave) =>
         !ChavesSensiveisProibidas.Contains(chave) && ChavesPermitidasPreferencias.Contains(chave);
 
-    private static string FormatarValorEnv(string valor)
+    private static string FormatarValorEnv(string chave, string valor)
     {
+        ValidarChaveEnv(chave);
+        ValidarSemQuebraDeLinha(chave, valor);
         if (string.IsNullOrEmpty(valor))
         {
             return string.Empty;
         }
-        return valor != valor.Trim() ? $"\"{valor}\"" : valor;
+        var precisaAspas = char.IsWhiteSpace(valor[0])
+            || char.IsWhiteSpace(valor[^1])
+            || valor.Contains('#')
+            || valor.Contains('"')
+            || valor.Contains('\\')
+            || valor.Contains('\'');
+        if (!precisaAspas)
+        {
+            return valor;
+        }
+        var escapado = valor
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal);
+        return $"\"{escapado}\"";
+    }
+
+    private static string ParseValorEnv(string brutoAposIgual)
+    {
+        var trimmed = brutoAposIgual.Trim();
+        if (trimmed.Length >= 2 && trimmed[0] == '"')
+        {
+            var sb = new StringBuilder(trimmed.Length);
+            for (var i = 1; i < trimmed.Length; i++)
+            {
+                var ch = trimmed[i];
+                if (ch == '\\' && i + 1 < trimmed.Length)
+                {
+                    var next = trimmed[i + 1];
+                    if (next is '"' or '\\')
+                    {
+                        sb.Append(next);
+                        i++;
+                        continue;
+                    }
+                }
+                if (ch == '"')
+                {
+                    return sb.ToString();
+                }
+                sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        if (trimmed.Length >= 2 && trimmed[0] == '\'' && trimmed[^1] == '\'')
+        {
+            return trimmed[1..^1];
+        }
+
+        return trimmed;
     }
 
     private static string ObterValor(IReadOnlyDictionary<string, string> mapa, string chave, string padrao = "") =>

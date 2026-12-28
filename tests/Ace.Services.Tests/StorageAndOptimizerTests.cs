@@ -79,4 +79,112 @@ public sealed class StorageAndOptimizerTests
         Assert.True(fs.ArquivoExiste(raw1)); // Torrent compartilhado com ep02 não foi removido!
         Assert.Empty(dl.TorrentsRemovidos);
     }
+
+    [Fact]
+    public async Task LimparAssistidosObra_QuandoExclusaoFisicaFalha_PreservaProcessedFilePathNoRepositorio()
+    {
+        var repo = new InMemoryRepositoryFake();
+        var fsInterno = new InMemoryFileSystemFake();
+        var dl = new FakeDownloader();
+        const string libDir = @"D:\Biblioteca";
+        const string procTravado = @"D:\Biblioteca\Frieren\Frieren - 01.mkv";
+        fsInterno.AdicionarArquivo(procTravado, 450_000_000);
+
+        var fsComLock = new LockedFileSystemDecorator(fsInterno, procTravado);
+        repo.SalvarObra(303, "Frieren", new SearchProfile());
+        repo.SalvarEpisodio(new TrackedEpisode(
+            "303:ep01", 303, 1.0, "2024-01-01T00:00:00Z", EpisodeStatus.Assistido,
+            ProcessedFilePath: procTravado, IsWatched: true));
+
+        var stats = new StorageStatsService(repo, dl, fsComLock, libDir);
+        var resultado = await stats.LimparAssistidosObraAsync(303);
+
+        Assert.Equal(0, resultado.ArquivosRemovidos);
+        Assert.True(fsInterno.ArquivoExiste(procTravado));
+        Assert.Equal(procTravado, repo.ObterEpisodio("303:ep01")!.ProcessedFilePath);
+    }
+
+    [Fact]
+    public async Task LimpezaOrfaos_RemoveTorrentZumbiEmTempDownloadsSemReferenciaEmTrackedEpisodes()
+    {
+        var repo = new InMemoryRepositoryFake();
+        var fs = new InMemoryFileSystemFake();
+        var dl = new FakeDownloaderComDiagnostico();
+        const string libDir = @"D:\Biblioteca";
+        const string tempDir = @"D:\TempAce";
+
+        repo.SalvarObra(404, "Dandadan", new SearchProfile());
+        repo.SalvarEpisodio(new TrackedEpisode(
+            "404:ep01", 404, 1.0, "2026-01-01T12:00:00Z", EpisodeStatus.Baixando,
+            TorrentHash: "hash_novo_ativo"));
+
+        dl.Torrents["hash_novo_ativo"] = new TorrentStatus("hash_novo_ativo", "Dandadan 01 Novo", "downloading", 0.5, Path.Combine(tempDir, "Dandadan"));
+        dl.Torrents["hash_zumbi_troca_manual"] = new TorrentStatus("hash_zumbi_troca_manual", "Dandadan 01 Antigo", "stalledUP", 1.0, Path.Combine(tempDir, "Dandadan"));
+        dl.Torrents["hash_pessoal_usuario"] = new TorrentStatus("hash_pessoal_usuario", "Ubuntu ISO", "uploading", 1.0, @"D:\MeusDownloadsPessoais");
+
+        var limpeza = new LimpezaOrfaosService(repo, fs, libDir, dl, tempDir);
+        var diag = await limpeza.InspecionarDiscoAsync();
+        Assert.Equal(1, diag.QtdTorrentsOrfaos);
+
+        var res = await limpeza.LimparSobrasAsync(removerTorrentsOrfaos: true);
+        Assert.Equal(1, res.TorrentsRemovidos);
+        Assert.Contains("hash_zumbi_troca_manual", dl.TorrentsRemovidos);
+        Assert.DoesNotContain("hash_novo_ativo", dl.TorrentsRemovidos);
+        Assert.DoesNotContain("hash_pessoal_usuario", dl.TorrentsRemovidos);
+    }
+
+    private sealed class LockedFileSystemDecorator(Ace.Ports.IFileSystemPort inner, string lockedPath) : Ace.Ports.IFileSystemPort
+    {
+        public bool ArquivoExiste(string caminho) => inner.ArquivoExiste(caminho);
+        public bool DiretorioExiste(string caminho) => inner.DiretorioExiste(caminho);
+        public void GarantirDiretorio(string caminho) => inner.GarantirDiretorio(caminho);
+        public long ObterTamanhoArquivo(string caminho) => inner.ObterTamanhoArquivo(caminho);
+        public long ObterEspacoLivreBytes(string caminho) => inner.ObterEspacoLivreBytes(caminho);
+        public bool CriarHardlinkOuCopiar(string origem, string destino) => inner.CriarHardlinkOuCopiar(origem, destino);
+        public void MoverArquivo(string origem, string destino, bool overwrite = true) => inner.MoverArquivo(origem, destino, overwrite);
+
+        public void RemoverArquivo(string caminho)
+        {
+            if (string.Equals(Path.GetFullPath(caminho), Path.GetFullPath(lockedPath), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new IOException("O arquivo está sendo usado por outro processo.");
+            }
+            inner.RemoverArquivo(caminho);
+        }
+
+        public bool DiretorioEstaVazio(string caminho) => inner.DiretorioEstaVazio(caminho);
+        public void RemoverDiretorio(string caminho) => inner.RemoverDiretorio(caminho);
+        public string? ObterChaveInode(string caminho) => inner.ObterChaveInode(caminho);
+        public bool ArquivosCompartilhamInode(string caminhoA, string caminhoB) => inner.ArquivosCompartilhamInode(caminhoA, caminhoB);
+        public string? CalcularSha256Arquivo(string caminho) => inner.CalcularSha256Arquivo(caminho);
+        public IReadOnlyList<string> ListarArquivosRecursivo(string raiz) => inner.ListarArquivosRecursivo(raiz);
+        public IReadOnlyList<string> ListarSubdiretoriosRecursivo(string raiz) => inner.ListarSubdiretoriosRecursivo(raiz);
+    }
+
+    private sealed class FakeDownloaderComDiagnostico : Ace.Ports.IDownloaderPort, Ace.Ports.IDownloaderDiagnosticsPort
+    {
+        private readonly FakeDownloader _inner = new();
+        public Dictionary<string, TorrentStatus> Torrents => _inner.Torrents;
+        public List<string> TorrentsRemovidos => _inner.TorrentsRemovidos;
+
+        public Task<bool> EstaOnlineAsync(CancellationToken ct = default) => _inner.EstaOnlineAsync(ct);
+        public Task<string?> AdicionarTorrentAsync(string magnetUrl, string? savePath = null, string? category = null, CancellationToken ct = default) => _inner.AdicionarTorrentAsync(magnetUrl, savePath, category, ct);
+        public Task<TorrentStatus?> ObterStatusTorrentAsync(string torrentHash, CancellationToken ct = default) => _inner.ObterStatusTorrentAsync(torrentHash, ct);
+        public Task<IReadOnlyDictionary<string, TorrentStatus>> ObterStatusTorrentsEmLoteAsync(IEnumerable<string> torrentHashes, CancellationToken ct = default) => _inner.ObterStatusTorrentsEmLoteAsync(torrentHashes, ct);
+        public Task<IReadOnlyList<TorrentFileEntry>> ListarArquivosTorrentAsync(string torrentHash, CancellationToken ct = default) => _inner.ListarArquivosTorrentAsync(torrentHash, ct);
+        public Task<bool> DefinirPrioridadeArquivosAsync(string torrentHash, IEnumerable<int> fileIds, int priority, CancellationToken ct = default) => _inner.DefinirPrioridadeArquivosAsync(torrentHash, fileIds, priority, ct);
+        public Task<string?> ObterArquivoPrincipalAsync(string torrentHash, CancellationToken ct = default) => _inner.ObterArquivoPrincipalAsync(torrentHash, ct);
+        public Task<string?> ObterArquivoEpisodioAsync(string torrentHash, double episodeNumber, int? seasonNumber = null, CancellationToken ct = default, RecapPolicy recapPolicy = RecapPolicy.Ignorar) => _inner.ObterArquivoEpisodioAsync(torrentHash, episodeNumber, seasonNumber, ct, recapPolicy);
+        public Task<bool> EstaConcluidoParaProcessamentoAsync(string torrentHash, double? episodeNumber = null, CancellationToken ct = default) => _inner.EstaConcluidoParaProcessamentoAsync(torrentHash, episodeNumber, ct);
+        public Task<bool> MoverTorrentAsync(string torrentHash, string novoSavePath, CancellationToken ct = default) => _inner.MoverTorrentAsync(torrentHash, novoSavePath, ct);
+        public Task<bool> RemoverTorrentAsync(string torrentHash, bool apagarDados = false, CancellationToken ct = default) => _inner.RemoverTorrentAsync(torrentHash, apagarDados, ct);
+
+        public Task<DiagnosticoConexaoDownloader> DiagnosticarConexaoAsync(CancellationToken ct = default) =>
+            Task.FromResult(new DiagnosticoConexaoDownloader(true, StatusConexaoDownloader.Conectado, "OK"));
+
+        public Task<bool> EncerrarAplicacaoAsync(CancellationToken ct = default) => Task.FromResult(true);
+
+        public Task<IReadOnlyList<TorrentStatus>> ListarTodosTorrentsAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<TorrentStatus>>(Torrents.Values.ToList());
+    }
 }

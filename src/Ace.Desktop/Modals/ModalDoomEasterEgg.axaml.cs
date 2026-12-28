@@ -44,7 +44,7 @@ public sealed partial class ModalDoomEasterEgg : Window
         BtnCancelarOperacao.Content = _emPartida ? "Encerrar Jogo" : "Cancelar";
     }
 
-    private async void OnAcaoPrincipalClick(object? sender, RoutedEventArgs e)
+    private void OnAcaoPrincipalClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         if (_ocupado)
         {
@@ -106,7 +106,7 @@ public sealed partial class ModalDoomEasterEgg : Window
             _emPartida = false;
             AtualizarInterface($"Falha ao preparar ou iniciar Freedoom: {ex.Message}");
         }
-    }
+    }, msg => { BarraProgresso.IsVisible = false; _ocupado = false; _emPartida = false; AtualizarInterface($"Falha: {msg}"); });
 
     private void OnCancelarOperacaoClick(object? sender, RoutedEventArgs e)
     {

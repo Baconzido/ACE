@@ -1,3 +1,4 @@
+using Ace.Desktop.Infra;
 using Ace.Desktop.Modals;
 using Ace.Presentation;
 using Avalonia.Controls;
@@ -52,12 +53,12 @@ public sealed partial class SistemaLogsView : UserControl
     private void OnAbrirPastaLogsClick(object? sender, RoutedEventArgs e)
         => _vm?.Controller.AbrirPastaLogs();
 
-    private async void OnAbrirFerramentasDevClick(object? sender, RoutedEventArgs e)
+    private void OnAbrirFerramentasDevClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         if (_vm is null || !_vm.DevMode) { return; }
         var owner = TopLevel.GetTopLevel(this) as Window;
         var modal = new ModalFerramentasDev(_vm, owner);
         if (owner is not null) { await modal.ShowDialog(owner).ConfigureAwait(true); }
         else { modal.Show(); }
-    }
+    }, msg => { if (_vm is not null) { _vm.Rodape.MensagemStatus = $"Falha ao abrir ferramentas dev: {msg}"; } });
 }

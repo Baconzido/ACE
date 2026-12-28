@@ -1,3 +1,4 @@
+using Ace.Desktop.Infra;
 using Ace.Domain;
 using Ace.Presentation;
 using Avalonia.Controls;
@@ -43,7 +44,7 @@ public sealed partial class BannerAtualizacaoView : UserControl
         BtnAcaoUpdate.IsEnabled = !_ocupado;
     }
 
-    private async void OnAcaoPrincipalClick(object? sender, RoutedEventArgs e)
+    private void OnAcaoPrincipalClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         if (_vm is null || _bannerAtual is null || _ocupado) { return; }
         var info = _vm.AtualizacaoDisponivel;
@@ -89,7 +90,7 @@ public sealed partial class BannerAtualizacaoView : UserControl
             BarProgressoUpdate.IsVisible = false;
             BtnAcaoUpdate.IsEnabled = true;
         }
-    }
+    }, msg => TxtSubtituloUpdate.Text = $"Falha ao baixar atualização: {msg}");
 
     private void OnVerNotasClick(object? sender, RoutedEventArgs e)
     {

@@ -157,137 +157,35 @@ def construir_parser() -> argparse.ArgumentParser:
 
 ---
 
-## 6. Esqueleto do Adaptador no `ACE` (`TradutorLegendasCliAdapter`)
+## 6. Integracao no `ACE` (`TdlCliSidecarAdapter`)
 
-No lado do **ACE**, a implementacao da porta `PostProcessorPort` encapsula a chamada `subprocess.run` com protecao de janela no Windows (`CREATE_NO_WINDOW`):
+No lado do **ACE**, a implementacao da porta `IPostProcessorPort` fica em `src/Ace.Adapters.System/TdlCliSidecarAdapter.cs` (C# / .NET 10), encapsulando a execucao headless em processo isolado com `CreateNoWindow = true`, `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8`, ring buffer limitado para `stdout`/`stderr`, timeout configuravel (`900s` padrao) e injecao automatica do diretorio do `MKVToolNix` (`mkvmerge.exe`) no `PATH` do processo filho:
 
-```python
-# ace/adapters/tradutor_cli_adapter.py
-from __future__ import annotations
-
-import json
-import os
-import subprocess
-from dataclasses import dataclass
-from typing import Optional
-
-
-@dataclass(frozen=True, slots=True)
-class PostProcessRequest:
-    input_mkv_path: str
-    output_dir: str
-    canonical_anime_title: str
-    anilist_id: Optional[int] = None
-    target_lang: str = "pt-br"
-    enable_whisper: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class PostProcessResult:
-    success: bool
-    skipped_already_exists: bool
-    should_retry: bool
-    output_video_path: Optional[str]
-    error_message: Optional[str]
-
-
-class TradutorLegendasCliAdapter:
-    """Adaptador que invoca o TradutorLegendas26 como processo independente via CLI."""
-
-    def __init__(self, executable_path: str, python_venv_path: Optional[str] = None) -> None:
-        self._executable_path = executable_path
-        self._python_venv_path = python_venv_path
-
-    def processar_episodio(self, req: PostProcessRequest) -> PostProcessResult:
-        cmd = self._montar_comando(req)
-        creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            creationflags=creation_flags,
-            check=False,
-        )
-
-        payload = self._extrair_json_stdout(proc.stdout)
-        output_video = payload.get("output_video_path") if payload else None
-        error_msg = payload.get("error_message") if payload else (proc.stderr.strip() or None)
-
-        if proc.returncode == 0:
-            return PostProcessResult(
-                success=True,
-                skipped_already_exists=False,
-                should_retry=False,
-                output_video_path=output_video,
-                error_message=None,
-            )
-        if proc.returncode == 2:
-            return PostProcessResult(
-                success=True,
-                skipped_already_exists=True,
-                should_retry=False,
-                output_video_path=req.input_mkv_path,
-                error_message=None,
-            )
-        if proc.returncode == 3:
-            return PostProcessResult(
-                success=False,
-                skipped_already_exists=False,
-                should_retry=True,
-                output_video_path=None,
-                error_message=error_msg or "Disjuntor aberto ou falha temporaria de rede.",
-            )
-
-        return PostProcessResult(
-            success=False,
-            skipped_already_exists=False,
-            should_retry=False,
-            output_video_path=None,
-            error_message=error_msg or f"Falha no pos-processamento (exit code {proc.returncode}).",
-        )
-
-    @staticmethod
-    def _normalizar_idioma_destino(target_lang: str) -> str:
-        limpo = (target_lang or "").strip().lower()
-        if not limpo:
-            return "pt"
-        mapa = {"pt-br": "pt", "pt_br": "pt", "por": "pt", "eng": "en", "spa": "es", "jpn": "ja"}
-        return mapa.get(limpo, limpo)
-
-    def _montar_comando(self, req: PostProcessRequest) -> list[str]:
-        if self._python_venv_path:
-            base_cmd = [self._python_venv_path, self._executable_path]
-        else:
-            base_cmd = [self._executable_path]
-
-        cmd = base_cmd + [
-            "--headless",
-            "--input", req.input_mkv_path,
-            "--output-dir", req.output_dir,
-            "--dest", self._normalizar_idioma_destino(req.target_lang),
-            "--anime-title", req.canonical_anime_title,
-            "--json-output",
-        ]
-        if req.skip_if_target_exists:
-            cmd.append("--skip-if-target-exists")
-        if req.overwrite:
-            cmd.append("--overwrite")
-        if req.anilist_id is not None:
-            cmd.extend(["--anilist-id", str(req.anilist_id)])
-        if req.enable_whisper:
-            cmd.append("--enable-whisper")
-        return cmd
-
-    @staticmethod
-    def _extrair_json_stdout(stdout: str) -> Optional[dict]:
-        for linha in reversed(stdout.splitlines()):
-            linha_limpa = linha.strip()
-            if linha_limpa.startswith("{") and linha_limpa.endswith("}"):
-                try:
-                    return json.loads(linha_limpa)
-                except json.JSONDecodeError:
-                    continue
-        return None
+```csharp
+// src/Ace.Adapters.System/TdlCliSidecarAdapter.cs
+public IReadOnlyList<string> MontarArgumentos(PostProcessRequest req)
+{
+    var args = new List<string>
+    {
+        "--headless",
+        $"--input={req.InputMkvPath}",
+        $"--output-dir={req.OutputDir}",
+        $"--dest={NormalizarIdiomaDestino(req.TargetLang)}",
+        $"--anime-title={req.CanonicalAnimeTitle}",
+        "--json-output",
+    };
+    if (req.SkipIfTargetExists) { args.Add("--skip-if-target-exists"); }
+    if (req.Overwrite) { args.Add("--overwrite"); }
+    if (req.AnilistId.HasValue) { args.Add($"--anilist-id={req.AnilistId.Value.ToString(CultureInfo.InvariantCulture)}"); }
+    if (req.EnableWhisper) { args.Add("--enable-whisper"); }
+    return args;
+}
 ```
+
+O mapeamento de codigos de saida (`CodigoSaidaCli`) e feito diretamente na resposta `PostProcessResult`:
+- `0` (`Sucesso`): exige linha JSON valida contendo `output_video_path`.
+- `2` (`IgnoradoIdiomaExistente`): retorna `Success = true, SkippedAlreadyExists = true`, usando `output_video_path` ou `req.InputMkvPath`.
+- `3` (`ErroRedeOuDisjuntor`): retorna `Success = false, ShouldRetry = true` para retentativa com backoff.
+- `1`, `4`, `5` (ou timeout/cancelamento): falha tratada com mensagem resumida de `error_message` JSON ou ultimas linhas do `stderr`.
+
+> **Nota de compatibilidade:** o `TdlCliSidecarAdapter` preserva suporte opcional a `TRADUTOR_PYTHON_PATH` caso o usuario aponte manualmente para um script externo `TradutorLegendas26.py`, sem exigir Python no pacote distribuido do ACE.

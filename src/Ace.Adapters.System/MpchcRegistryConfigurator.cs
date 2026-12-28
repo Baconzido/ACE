@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using Microsoft.Win32;
 
@@ -19,23 +20,45 @@ public static class MpchcRegistryConfigurator
 
     public static bool MpchcEmExecucao(Func<IEnumerable<string>>? listadorProcessos = null)
     {
-        try
+        if (listadorProcessos is not null)
         {
-            var nomes = listadorProcessos is not null
-                ? listadorProcessos()
-                : Process.GetProcesses().Select(p =>
+            try
+            {
+                return listadorProcessos().Any(n =>
+                    n.Contains("mpc-hc64", StringComparison.OrdinalIgnoreCase)
+                    || n.Contains("mpc-hc", StringComparison.OrdinalIgnoreCase));
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        string[] alvos = ["mpc-hc64", "mpc-hc"];
+        foreach (var nome in alvos)
+        {
+            Process[] processos = [];
+            try
+            {
+                processos = Process.GetProcessesByName(nome);
+                if (processos.Length > 0)
                 {
-                    try { return p.ProcessName; }
-                    catch { return string.Empty; }
-                });
-            return nomes.Any(n =>
-                n.Contains("mpc-hc64", StringComparison.OrdinalIgnoreCase)
-                || n.Contains("mpc-hc", StringComparison.OrdinalIgnoreCase));
+                    return true;
+                }
+            }
+            catch
+            {
+                // Ignora erro ao enumerar processos no SO.
+            }
+            finally
+            {
+                foreach (var p in processos)
+                {
+                    try { p.Dispose(); } catch { }
+                }
+            }
         }
-        catch
-        {
-            return false;
-        }
+        return false;
     }
 
     public static bool GarantirWebServerRegistroHkcu(
@@ -81,12 +104,18 @@ public static class MpchcRegistryConfigurator
         }
     }
 
-    public static void GarantirConfigIniPortatil(string pastaMpchc)
+    public static void GarantirConfigIniPortatil(string pastaMpchc, Func<bool>? emExecucaoCustom = null)
     {
         if (string.IsNullOrWhiteSpace(pastaMpchc))
         {
             return;
         }
+        var emExecucao = emExecucaoCustom is not null ? emExecucaoCustom() : MpchcEmExecucao();
+        if (emExecucao)
+        {
+            return;
+        }
+
         Directory.CreateDirectory(pastaMpchc);
         var ini64 = Path.Combine(pastaMpchc, "mpc-hc64.ini");
         var ini32 = Path.Combine(pastaMpchc, "mpc-hc.ini");
@@ -103,10 +132,10 @@ public static class MpchcRegistryConfigurator
 
     private static void AtualizarIniMpchc(string caminhoIni)
     {
-        var linhas = LerLinhasTolerante(caminhoIni);
+        var linhas = LerLinhasComEncoding(caminhoIni);
         var obrigatorias = ValoresWebServer.ToDictionary(
             kv => kv.Key,
-            kv => kv.Value.ToString(global::System.Globalization.CultureInfo.InvariantCulture),
+            kv => kv.Value.ToString(CultureInfo.InvariantCulture),
             StringComparer.OrdinalIgnoreCase);
 
         var gravadas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -147,7 +176,11 @@ public static class MpchcRegistryConfigurator
             saida.Add("[Settings]");
         }
         AcrescentarFaltantes(saida, obrigatorias, gravadas);
-        File.WriteAllLines(caminhoIni, saida, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        // Padrão Win32 WritePrivateProfileStringW / MPC-HC: UTF-16 LE com BOM, escrita atômica.
+        var tmp = $"{caminhoIni}.{Guid.NewGuid():N}.tmp";
+        File.WriteAllLines(tmp, saida, new UnicodeEncoding(bigEndian: false, byteOrderMark: true));
+        File.Move(tmp, caminhoIni, overwrite: true);
     }
 
     private static void AcrescentarFaltantes(
@@ -164,29 +197,37 @@ public static class MpchcRegistryConfigurator
         }
     }
 
-    private static List<string> LerLinhasTolerante(string caminho)
+    private static List<string> LerLinhasComEncoding(string caminho)
     {
         if (!File.Exists(caminho))
         {
             return [];
         }
-        Encoding[] encodings = [Encoding.UTF8, Encoding.Unicode, Encoding.Latin1];
-        foreach (var enc in encodings)
+        try
         {
-            try
+            var bytes = File.ReadAllBytes(caminho);
+            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
             {
-                var texto = File.ReadAllText(caminho, enc);
-                if (texto.Contains('\0'))
-                {
-                    continue;
-                }
-                return [.. texto.Split(["\r\n", "\n"], StringSplitOptions.None)];
+                var textoUtf16 = Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+                return [.. textoUtf16.Split(["\r\n", "\n"], StringSplitOptions.None)];
             }
-            catch
+            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
             {
-                // Tenta próximo encoding suportado pelo Windows.
+                var textoUtf8Bom = Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+                return [.. textoUtf8Bom.Split(["\r\n", "\n"], StringSplitOptions.None)];
             }
+
+            var textoUtf8 = Encoding.UTF8.GetString(bytes);
+            if (!textoUtf8.Contains('\0'))
+            {
+                return [.. textoUtf8.Split(["\r\n", "\n"], StringSplitOptions.None)];
+            }
+            var textoLatin = Encoding.Latin1.GetString(bytes);
+            return [.. textoLatin.Split(["\r\n", "\n"], StringSplitOptions.None)];
         }
-        return [];
+        catch
+        {
+            return [];
+        }
     }
 }

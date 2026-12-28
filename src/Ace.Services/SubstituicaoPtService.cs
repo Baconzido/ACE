@@ -11,15 +11,12 @@ public sealed class SubstituicaoPtService
         @"(?i)\b(pt[-_]?br|portugu[eê]s|legendado|multi[-_]?sub)\b|\[pt[-_]?br\]|\[legendado\]",
         RegexOptions.Compiled);
 
-    private sealed record RegistroSubstituicao(
-        string InfoHash,
-        string? HashAnterior,
-        string? ArquivoAntigo);
+    private static readonly TimeSpan TimeoutLockManual = TimeSpan.FromSeconds(15);
 
     private readonly IRepositoryPort _repo;
     private readonly IFileSystemPort _fs;
-    private readonly Dictionary<string, RegistroSubstituicao> _ativas = new(StringComparer.Ordinal);
-    private readonly Lock _sync = new();
+    private readonly Action<string>? _log;
+    private readonly SemaphoreSlim? _cicloLock;
     private IIndexerPort _indexer;
     private IDownloaderPort _downloader;
     private string _libraryDir;
@@ -31,7 +28,9 @@ public sealed class SubstituicaoPtService
         IDownloaderPort downloader,
         IFileSystemPort fileSystem,
         string libraryDir,
-        string? tempDownloadsDir = null)
+        string? tempDownloadsDir = null,
+        Action<string>? log = null,
+        SemaphoreSlim? cicloLock = null)
     {
         _repo = repo;
         _indexer = indexer;
@@ -39,6 +38,8 @@ public sealed class SubstituicaoPtService
         _fs = fileSystem;
         _libraryDir = libraryDir;
         _tempDownloadsDir = tempDownloadsDir;
+        _log = log;
+        _cicloLock = cicloLock;
     }
 
     public void DefinirLibraryDir(string novoDir) => _libraryDir = Path.GetFullPath(novoDir);
@@ -51,7 +52,8 @@ public sealed class SubstituicaoPtService
 
     public bool EstaEmSubstituicao(string episodeId)
     {
-        lock (_sync) { return _ativas.ContainsKey(episodeId); }
+        var ep = _repo.ObterEpisodio(episodeId);
+        return ep is { EmSubstituicao: true } && !string.IsNullOrWhiteSpace(ep.SubstituicaoTorrentHash);
     }
 
     public async Task<(ReleaseCandidate? Candidato, string? Erro)> BuscarReleasePtAsync(
@@ -68,8 +70,6 @@ public sealed class SubstituicaoPtService
         var canonical = obra?.CanonicalTitle ?? $"Anime {ep.AnilistId}";
         var aliases = _repo.ObterAliases(ep.AnilistId);
         var profile = obra?.Profile ?? new SearchProfile();
-
-        _repo.SalvarEpisodio(ep with { EmSubstituicao = true });
 
         var candidatos = new List<ReleaseCandidate>();
         string[] termos = [$"{canonical} pt-br", $"{canonical} legendado", $"{canonical} portugues", canonical];
@@ -90,14 +90,66 @@ public sealed class SubstituicaoPtService
             return (melhor, null);
         }
 
-        _repo.SalvarEpisodio(ep with { EmSubstituicao = false });
         return (null, "Nenhum release com legenda em português foi encontrado para este episódio.");
     }
 
-    public async Task<TrackedEpisode?> IniciarSubstituicaoAsync(
+    public Task<TrackedEpisode?> IniciarSubstituicaoAsync(
         string episodeId,
         ReleaseCandidate release,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ConfirmarSubstituicaoAsync(episodeId, release, ct);
+
+    public Task<TrackedEpisode?> ConfirmarSubstituicaoAsync(
+        string episodeId,
+        ReleaseCandidate release,
+        CancellationToken ct = default) =>
+        ExecutarForaDoCicloAsync(() => ConfirmarSubstituicaoCoreAsync(episodeId, release, ct), ct);
+
+    public Task<TrackedEpisode?> CancelarSubstituicaoAsync(
+        string episodeId,
+        CancellationToken ct = default) =>
+        ExecutarForaDoCicloAsync(() => CancelarSubstituicaoCoreAsync(episodeId, ct), ct);
+
+    /// <summary>Serializa ações do usuário com o ciclo, que pode regravar o episódio após o próprio I/O.</summary>
+    private async Task<TrackedEpisode?> ExecutarForaDoCicloAsync(
+        Func<Task<TrackedEpisode?>> acao,
+        CancellationToken ct)
+    {
+        if (_cicloLock is null)
+        {
+            return await acao().ConfigureAwait(false);
+        }
+        if (!await _cicloLock.WaitAsync(TimeoutLockManual, ct).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("Aguarde a conclusão do ciclo atual antes de alterar a substituição PT-BR.");
+        }
+        try
+        {
+            return await acao().ConfigureAwait(false);
+        }
+        finally
+        {
+            _cicloLock.Release();
+        }
+    }
+
+    /// <summary>Aplica a mudança sobre o episódio vigente, e não sobre a cópia lida antes do I/O.</summary>
+    private TrackedEpisode? SalvarSobreVigente(string episodeId, Func<TrackedEpisode, TrackedEpisode> alterar)
+    {
+        var vigente = _repo.ObterEpisodio(episodeId);
+        if (vigente is null)
+        {
+            return null;
+        }
+        var alterado = alterar(vigente);
+        _repo.SalvarEpisodio(alterado);
+        return alterado;
+    }
+
+    private async Task<TrackedEpisode?> ConfirmarSubstituicaoCoreAsync(
+        string episodeId,
+        ReleaseCandidate release,
+        CancellationToken ct)
     {
         var ep = _repo.ObterEpisodio(episodeId);
         if (ep is null)
@@ -113,37 +165,38 @@ public sealed class SubstituicaoPtService
         var infoHash = await _downloader.AdicionarTorrentAsync(release.MagnetUrl, pastaTemp, null, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(infoHash))
         {
-            var restaurado = ep with { EmSubstituicao = false, ErrorMessage = "Falha ao adicionar torrent PT." };
-            _repo.SalvarEpisodio(restaurado);
-            return restaurado;
+            return SalvarSobreVigente(episodeId, vigente =>
+                vigente.ComSubstituicaoPt(false) with { ErrorMessage = "Falha ao adicionar torrent PT." });
         }
 
-        lock (_sync)
-        {
-            _ativas[episodeId] = new RegistroSubstituicao(infoHash, ep.TorrentHash, ep.ProcessedFilePath);
-        }
-
-        var atualizado = ep with { EmSubstituicao = true, TorrentHash = infoHash, ErrorMessage = null };
-        _repo.SalvarEpisodio(atualizado);
-        return atualizado;
+        var novoHash = infoHash.Trim();
+        return SalvarSobreVigente(episodeId, vigente =>
+            string.Equals(novoHash, vigente.TorrentHash?.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? vigente.ComSubstituicaoPt(false) with
+                {
+                    ErrorMessage = "O release selecionado corresponde ao mesmo torrent já ativo no episódio.",
+                }
+                : vigente.ComSubstituicaoPt(true, novoHash) with { ErrorMessage = null });
     }
 
-    public async Task<TrackedEpisode?> CancelarSubstituicaoAsync(
+    private async Task<TrackedEpisode?> CancelarSubstituicaoCoreAsync(
         string episodeId,
-        CancellationToken ct = default)
+        CancellationToken ct)
     {
-        RegistroSubstituicao? reg;
-        lock (_sync)
+        var ep = _repo.ObterEpisodio(episodeId);
+        if (ep is null)
         {
-            _ativas.Remove(episodeId, out reg);
+            return null;
         }
 
-        if (reg is not null && !string.IsNullOrWhiteSpace(reg.InfoHash)
-            && !HashCompartilhadoPorOutroEpisodio(episodeId, reg.InfoHash))
+        var subHash = ep.SubstituicaoTorrentHash?.Trim();
+        if (!string.IsNullOrWhiteSpace(subHash)
+            && !string.Equals(subHash, ep.TorrentHash?.Trim(), StringComparison.OrdinalIgnoreCase)
+            && !HashCompartilhadoPorOutroEpisodio(episodeId, subHash))
         {
             try
             {
-                await _downloader.RemoverTorrentAsync(reg.InfoHash, apagarDados: true, ct).ConfigureAwait(false);
+                await _downloader.RemoverTorrentAsync(subHash, apagarDados: true, ct).ConfigureAwait(false);
             }
             catch
             {
@@ -151,25 +204,20 @@ public sealed class SubstituicaoPtService
             }
         }
 
-        var ep = _repo.ObterEpisodio(episodeId);
-        if (ep is null)
-        {
-            return null;
-        }
-
-        var hashRestaurado = reg is not null ? reg.HashAnterior : ep.TorrentHash;
-        var restaurado = ep with { EmSubstituicao = false, TorrentHash = hashRestaurado };
-        _repo.SalvarEpisodio(restaurado);
-        return restaurado;
+        return SalvarSobreVigente(episodeId, vigente => vigente.ComSubstituicaoPt(false));
     }
 
-    public TrackedEpisode? FinalizarSubstituicao(string episodeId, string novoVideoPath)
+    /// <summary>Conclui a troca; chamado de dentro do ciclo, que já detém o lock, e por isso não o readquire.</summary>
+    public async Task<TrackedEpisode?> FinalizarSubstituicaoAsync(
+        string episodeId,
+        string novoVideoPath,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(novoVideoPath)
             || !_fs.ArquivoExiste(novoVideoPath)
             || _fs.ObterTamanhoArquivo(novoVideoPath) <= 0)
         {
-            return CancelarSubstituicaoAsync(episodeId).GetAwaiter().GetResult();
+            return await CancelarSubstituicaoCoreAsync(episodeId, ct).ConfigureAwait(false);
         }
 
         var ep = _repo.ObterEpisodio(episodeId);
@@ -190,12 +238,12 @@ public sealed class SubstituicaoPtService
                 || !_fs.ArquivoExiste(destinoFinal)
                 || _fs.ObterTamanhoArquivo(destinoFinal) <= 0)
             {
-                return CancelarSubstituicaoAsync(episodeId).GetAwaiter().GetResult();
+                return await CancelarSubstituicaoCoreAsync(episodeId, ct).ConfigureAwait(false);
             }
         }
         catch
         {
-            return CancelarSubstituicaoAsync(episodeId).GetAwaiter().GetResult();
+            return await CancelarSubstituicaoCoreAsync(episodeId, ct).ConfigureAwait(false);
         }
 
         var arquivoAntigo = ep.ProcessedFilePath;
@@ -208,18 +256,37 @@ public sealed class SubstituicaoPtService
             catch { /* Mantém sucesso caso arquivo antigo esteja aberto no player. */ }
         }
 
-        lock (_sync) { _ativas.Remove(episodeId); }
+        var hashAntigo = ep.TorrentHash?.Trim();
+        var hashPromovido = !string.IsNullOrWhiteSpace(ep.SubstituicaoTorrentHash)
+            ? ep.SubstituicaoTorrentHash.Trim()
+            : hashAntigo;
+
+        if (!string.IsNullOrWhiteSpace(hashAntigo)
+            && !string.Equals(hashAntigo, hashPromovido, StringComparison.OrdinalIgnoreCase)
+            && !HashCompartilhadoPorOutroEpisodioAtivo(episodeId, hashAntigo))
+        {
+            try
+            {
+                await _downloader.RemoverTorrentAsync(hashAntigo, apagarDados: true, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignora falha transitória na limpeza do torrent antigo após troca concluída.
+            }
+        }
 
         var epFinal = ep with
         {
+            TorrentHash = hashPromovido,
+            RawFilePath = novoVideoPath,
             ProcessedFilePath = destinoFinal,
             FonteLegenda = "ORIGINAL_PT",
             EmSubstituicao = false,
+            SubstituicaoTorrentHash = null,
             Status = ep.IsWatched ? EpisodeStatus.Assistido : EpisodeStatus.ProntoParaAssistir,
             ErrorMessage = null,
         };
-        _repo.SalvarEpisodio(epFinal);
-        return epFinal;
+        return PersistenciaEpisodioHelper.SalvarPosIoPreservandoEstado(_repo, epFinal);
     }
 
     public async Task<List<TrackedEpisode>> ProcessarSubstituicoesAtivasAsync(CancellationToken ct = default)
@@ -227,27 +294,33 @@ public sealed class SubstituicaoPtService
         var concluidos = new List<TrackedEpisode>();
         foreach (var ep in _repo.ListarEpisodios().Where(e => e.EmSubstituicao))
         {
-            RegistroSubstituicao? reg;
-            lock (_sync) { _ativas.TryGetValue(ep.EpisodeId, out reg); }
-
-            var infoHash = reg?.InfoHash ?? ep.TorrentHash;
-            if (string.IsNullOrWhiteSpace(infoHash)) { continue; }
+            var subHash = ep.SubstituicaoTorrentHash?.Trim();
+            if (string.IsNullOrWhiteSpace(subHash)
+                || string.Equals(subHash, ep.TorrentHash?.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                _log?.Invoke($"[AVISO] Cura defensiva: limpando EmSubstituicao sem hash PT distinto em {ep.EpisodeId}.");
+                SalvarSobreVigente(ep.EpisodeId, vigente => vigente.ComSubstituicaoPt(false));
+                continue;
+            }
 
             var obra = _repo.ObterObra(ep.AnilistId);
             var seasonNum = CoordenadorBatchesService.ObterTemporadaObra(_repo, obra);
-            if (!await _downloader.EstaConcluidoParaProcessamentoAsync(infoHash, ep.EpisodeNumber, ct).ConfigureAwait(false))
+            var recapPolicy = obra?.Profile.RecapPolicy ?? RecapPolicy.Ignorar;
+            if (!await _downloader.EstaConcluidoParaProcessamentoAsync(subHash, ep.EpisodeNumber, ct).ConfigureAwait(false))
             {
                 continue;
             }
 
-            var arquivoNovo = await _downloader.ObterArquivoEpisodioAsync(infoHash, ep.EpisodeNumber, seasonNum, ct).ConfigureAwait(false);
+            var arquivoNovo = await _downloader.ObterArquivoEpisodioAsync(
+                subHash, ep.EpisodeNumber, seasonNum, ct, recapPolicy).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(arquivoNovo) || !_fs.ArquivoExiste(arquivoNovo))
             {
                 continue;
             }
 
-            var finalizado = FinalizarSubstituicao(ep.EpisodeId, arquivoNovo);
-            if (finalizado is not null)
+            var finalizado = await FinalizarSubstituicaoAsync(ep.EpisodeId, arquivoNovo, ct).ConfigureAwait(false);
+            if (finalizado is { EmSubstituicao: false, FonteLegenda: "ORIGINAL_PT" }
+                && string.Equals(finalizado.TorrentHash, subHash, StringComparison.OrdinalIgnoreCase))
             {
                 concluidos.Add(finalizado);
             }
@@ -257,11 +330,24 @@ public sealed class SubstituicaoPtService
 
     private bool HashCompartilhadoPorOutroEpisodio(string episodeId, string torrentHash)
     {
-        var norm = torrentHash.Trim().ToLowerInvariant();
+        var norm = torrentHash.Trim();
         if (string.IsNullOrEmpty(norm)) { return false; }
         return _repo.ListarEpisodios().Any(outro =>
             outro.EpisodeId != episodeId
-            && !string.IsNullOrWhiteSpace(outro.TorrentHash)
-            && string.Equals(outro.TorrentHash.Trim(), norm, StringComparison.OrdinalIgnoreCase));
+            && (string.Equals(outro.TorrentHash?.Trim(), norm, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(outro.SubstituicaoTorrentHash?.Trim(), norm, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private bool HashCompartilhadoPorOutroEpisodioAtivo(string episodeId, string torrentHash)
+    {
+        var norm = torrentHash.Trim();
+        if (string.IsNullOrEmpty(norm)) { return false; }
+        return _repo.ListarEpisodios().Any(outro =>
+            outro.EpisodeId != episodeId
+            && (!outro.IsWatched
+                || (!string.IsNullOrWhiteSpace(outro.ProcessedFilePath)
+                    && CaminhosPipeline.EstaEmPastaTempDownloads(outro.ProcessedFilePath, _libraryDir, _tempDownloadsDir)))
+            && (string.Equals(outro.TorrentHash?.Trim(), norm, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(outro.SubstituicaoTorrentHash?.Trim(), norm, StringComparison.OrdinalIgnoreCase)));
     }
 }

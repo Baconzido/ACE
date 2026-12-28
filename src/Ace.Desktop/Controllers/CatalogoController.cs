@@ -6,10 +6,9 @@ using Ace.Services;
 namespace Ace.Desktop.Controllers;
 
 /// <summary>Subcontrolador de catálogo sazonal, busca global, capas, sinopses PT-BR e Watchlist.</summary>
-public sealed class CatalogoController : ICatalogoControllerPort
+public sealed class CatalogoController : ICatalogoControllerPort, IDisposable
 {
     private readonly IRepositoryPort _repo;
-    private readonly IMetadataPort _metadata;
     private readonly IConfigStorePort _configStore;
     private readonly CatalogoWatchlistService _catalogo;
     private readonly TradutorSinopsesService _tradutorSinopses;
@@ -19,6 +18,8 @@ public sealed class CatalogoController : ICatalogoControllerPort
     private readonly Func<bool> _devModeProvider;
     private readonly Action<string> _log;
     private readonly Action _notificarAtualizacao;
+    private readonly TorrentProgressCache _progressCache = new();
+    private IMetadataPort _metadata;
     private long _syncSeq;
 
     public CatalogoController(
@@ -46,6 +47,8 @@ public sealed class CatalogoController : ICatalogoControllerPort
         _reconciliador = reconciliador;
         _downloaderProvider = downloaderProvider;
     }
+
+    public void DefinirMetadata(IMetadataPort metadata) => _metadata = metadata;
 
     public Task<IReadOnlyList<AnimeSeasonCardDto>> CarregarTemporadaCacheAsync(CancellationToken ct = default)
     {
@@ -183,24 +186,21 @@ public sealed class CatalogoController : ICatalogoControllerPort
         if (_downloaderProvider is null) { return null; }
         var hashes = agrupados.Values
             .SelectMany(eps => eps)
-            .Where(e => !e.IsWatched
-                && (e.Status == EpisodeStatus.Baixando || e.EmSubstituicao)
-                && !string.IsNullOrWhiteSpace(e.TorrentHash))
-            .Select(e => e.TorrentHash!.Trim())
+            .Where(e => !e.IsWatched && (e.Status == EpisodeStatus.Baixando || e.EmSubstituicao))
+            .Select(e => e.EmSubstituicao && !string.IsNullOrWhiteSpace(e.SubstituicaoTorrentHash)
+                ? e.SubstituicaoTorrentHash.Trim()
+                : e.TorrentHash?.Trim())
+            .Where(h => !string.IsNullOrWhiteSpace(h))
+            .Select(h => h!)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        if (hashes.Length == 0) { return null; }
 
-        try
-        {
-            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(900));
-            return _downloaderProvider().ObterStatusTorrentsEmLoteAsync(hashes, cts.Token).GetAwaiter().GetResult();
-        }
-        catch
-        {
-            return null;
-        }
+        var cacheado = _progressCache.MontarProgressosDoCache(hashes);
+        _progressCache.AgendarAtualizacaoEmSegundoPlano(hashes, _downloaderProvider, _notificarAtualizacao);
+        return cacheado;
     }
+
+    public void Dispose() => _progressCache.Dispose();
 
     private AnimeSeasonCardDto ConverterSeasonComCache(SeasonCatalogEntry entry)
     {

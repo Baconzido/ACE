@@ -15,13 +15,17 @@ public static class CoordenadorBatchesService
         EpisodeStatus.EmAndamento,
     ];
 
-    public static int? ObterTemporadaObra(IRepositoryPort repo, TrackedMedia? obra)
+    public static int? ObterTemporadaObra(
+        IRepositoryPort repo,
+        TrackedMedia? obra,
+        IReadOnlyList<string>? aliasesPreCarregados = null)
     {
         if (obra is null)
         {
             return null;
         }
-        var aliases = SeletorReleasesService.CombinarAliases(obra, repo.ObterAliases(obra.AnilistId), obra.Profile);
+        var aliasesRepo = aliasesPreCarregados ?? repo.ObterAliases(obra.AnilistId);
+        var aliases = SeletorReleasesService.CombinarAliases(obra, aliasesRepo, obra.Profile);
         return ReleaseSanitizacao.ExtrairTemporadaObra(obra.CanonicalTitle, aliases);
     }
 
@@ -181,6 +185,7 @@ public static class CoordenadorBatchesService
                     Status = EpisodeStatus.Baixando,
                     TorrentHash = batchHash,
                     RetryCount = 0,
+                    LastAttemptAtUtc = null,
                     ErrorMessage = null,
                 };
                 repo.SalvarEpisodio(vinculado);
@@ -211,7 +216,8 @@ public static class CoordenadorBatchesService
             IReadOnlyList<ReleaseCandidate> lancamentosRss,
             Func<string, CancellationToken, Task<IReadOnlyList<ReleaseCandidate>>> buscarTermoCacheadoAsync,
             string? tempDownloadsDir = null,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            IReadOnlyList<string>? aliasesPreCarregados = null)
     {
         if (episodiosPendentes.Count == 0)
         {
@@ -229,7 +235,8 @@ public static class CoordenadorBatchesService
             return ([], [.. episodiosPendentes]);
         }
 
-        var aliases = SeletorReleasesService.CombinarAliases(obra, repo.ObterAliases(obra.AnilistId), profile);
+        var aliasesRepo = aliasesPreCarregados ?? repo.ObterAliases(obra.AnilistId);
+        var aliases = SeletorReleasesService.CombinarAliases(obra, aliasesRepo, profile);
         var alvosNums = episodiosPendentes.Select(e => e.EpisodeNumber).ToArray();
         var acumulados = new List<ReleaseCandidate>(lancamentosRss);
         var (melhorBatch, _) = SeletorReleasesService.RanquearMelhorBatch(
@@ -275,6 +282,7 @@ public static class CoordenadorBatchesService
                     Status = EpisodeStatus.Baixando,
                     TorrentHash = infoHash,
                     RetryCount = 0,
+                    LastAttemptAtUtc = null,
                     ErrorMessage = null,
                 };
                 repo.SalvarEpisodio(epDl);

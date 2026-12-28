@@ -50,7 +50,29 @@ public sealed record ResultadoOtimizacaoBiblioteca(
     IReadOnlyList<string>? Erros = null,
     string Mensagem = "")
 {
-    public IReadOnlyList<string> ErrosList => Erros ?? [];
+    public IReadOnlyList<string> ErrosList { get; } = StructuralEquality.CongelarLista(Erros);
+
+    public bool Equals(ResultadoOtimizacaoBiblioteca? other)
+    {
+        if (ReferenceEquals(this, other)) { return true; }
+        if (other is null) { return false; }
+        return ArquivosVerificados == other.ArquivosVerificados
+            && HardlinksCriados == other.HardlinksCriados
+            && BytesEconomizados == other.BytesEconomizados
+            && JaHardlinks == other.JaHardlinks
+            && IgnoradosDiferentes == other.IgnoradosDiferentes
+            && StructuralEquality.ListasIguais(ErrosList, other.ErrosList)
+            && string.Equals(Mensagem, other.Mensagem, StringComparison.Ordinal);
+    }
+
+    public override int GetHashCode() => HashCode.Combine(
+        ArquivosVerificados,
+        HardlinksCriados,
+        BytesEconomizados,
+        JaHardlinks,
+        IgnoradosDiferentes,
+        StructuralEquality.HashLista(ErrosList),
+        Mensagem);
 }
 
 /// <summary>Snapshot imutável do estado e progresso de um torrent.</summary>
@@ -63,6 +85,7 @@ public sealed record TorrentStatus
     public string SavePath { get; init; }
     public string ContentPath { get; init; }
     public long AmountLeft { get; init; }
+    public bool MetadadosIndisponiveis => AmountLeft < 0;
 
     public TorrentStatus(
         string hash,
@@ -76,10 +99,11 @@ public sealed record TorrentStatus
         Hash = (hash ?? string.Empty).Trim().ToLowerInvariant();
         Name = name ?? string.Empty;
         State = state ?? string.Empty;
-        Progress = Math.Clamp(progress, 0.0, 1.0);
+        var metadadosAusentes = amountLeft < 0;
+        Progress = metadadosAusentes ? 0.0 : Math.Clamp(progress, 0.0, 1.0);
         SavePath = savePath ?? string.Empty;
         ContentPath = contentPath ?? string.Empty;
-        AmountLeft = amountLeft;
+        AmountLeft = metadadosAusentes ? -1L : amountLeft;
     }
 }
 
@@ -193,7 +217,7 @@ public sealed record SeasonCatalogEntry
         CanonicalTitle = string.IsNullOrEmpty(canonicalTitle) ? $"AniList {anilistId}" : canonicalTitle;
         SubtitleRomaji = subtitleRomaji;
         EnglishTitle = englishTitle;
-        Aliases = aliases is null ? [] : [.. aliases];
+        Aliases = StructuralEquality.CongelarLista(aliases);
         Studio = studio;
         Episodes = episodes;
         Status = status;
@@ -204,10 +228,62 @@ public sealed record SeasonCatalogEntry
         NextAiringAtUtc = nextAiringAtUtc;
         WeekdayIndex = weekdayIndex;
         AiringTimeLocal = string.IsNullOrEmpty(airingTimeLocal) ? "--:--" : airingTimeLocal;
-        AiringSchedule = airingSchedule is null ? [] : [.. airingSchedule];
+        AiringSchedule = StructuralEquality.CongelarLista(airingSchedule);
         IsTracked = isTracked;
         IsDelayed = isDelayed;
         Popularity = popularity;
+    }
+
+    public bool Equals(SeasonCatalogEntry? other)
+    {
+        if (ReferenceEquals(this, other)) { return true; }
+        if (other is null) { return false; }
+        return AnilistId == other.AnilistId
+            && MalId == other.MalId
+            && string.Equals(CanonicalTitle, other.CanonicalTitle, StringComparison.Ordinal)
+            && string.Equals(SubtitleRomaji, other.SubtitleRomaji, StringComparison.Ordinal)
+            && string.Equals(EnglishTitle, other.EnglishTitle, StringComparison.Ordinal)
+            && StructuralEquality.ListasIguais(Aliases, other.Aliases)
+            && string.Equals(Studio, other.Studio, StringComparison.Ordinal)
+            && Episodes == other.Episodes
+            && string.Equals(Status, other.Status, StringComparison.Ordinal)
+            && string.Equals(SynopsisShort, other.SynopsisShort, StringComparison.Ordinal)
+            && string.Equals(CoverUrl, other.CoverUrl, StringComparison.Ordinal)
+            && string.Equals(CoverLocalPath, other.CoverLocalPath, StringComparison.Ordinal)
+            && NextEpisodeNumber == other.NextEpisodeNumber
+            && string.Equals(NextAiringAtUtc, other.NextAiringAtUtc, StringComparison.Ordinal)
+            && WeekdayIndex == other.WeekdayIndex
+            && string.Equals(AiringTimeLocal, other.AiringTimeLocal, StringComparison.Ordinal)
+            && StructuralEquality.ListasIguais(AiringSchedule, other.AiringSchedule)
+            && IsTracked == other.IsTracked
+            && IsDelayed == other.IsDelayed
+            && Popularity == other.Popularity;
+    }
+
+    public override int GetHashCode()
+    {
+        var hc = new HashCode();
+        hc.Add(AnilistId);
+        hc.Add(MalId);
+        hc.Add(CanonicalTitle);
+        hc.Add(SubtitleRomaji);
+        hc.Add(EnglishTitle);
+        hc.Add(StructuralEquality.HashLista(Aliases));
+        hc.Add(Studio);
+        hc.Add(Episodes);
+        hc.Add(Status);
+        hc.Add(SynopsisShort);
+        hc.Add(CoverUrl);
+        hc.Add(CoverLocalPath);
+        hc.Add(NextEpisodeNumber);
+        hc.Add(NextAiringAtUtc);
+        hc.Add(WeekdayIndex);
+        hc.Add(AiringTimeLocal);
+        hc.Add(StructuralEquality.HashLista(AiringSchedule));
+        hc.Add(IsTracked);
+        hc.Add(IsDelayed);
+        hc.Add(Popularity);
+        return hc.ToHashCode();
     }
 
     /// <summary>Retorna cópia da entrada com flag de acompanhamento atualizada.</summary>
@@ -215,12 +291,46 @@ public sealed record SeasonCatalogEntry
 }
 
 /// <summary>Calendário e metadados atualizados de uma obra obtidos fora da grade sazonal.</summary>
-public sealed record CalendarioObraAniList(
-    int? Episodes,
-    string? Status,
-    int? NextEpisodeNumber,
-    DateTimeOffset? NextAiringAtUtc,
-    IReadOnlyDictionary<int, DateTimeOffset> AiringSchedule);
+public sealed record CalendarioObraAniList
+{
+    public int? Episodes { get; init; }
+    public string? Status { get; init; }
+    public int? NextEpisodeNumber { get; init; }
+    public DateTimeOffset? NextAiringAtUtc { get; init; }
+    public IReadOnlyDictionary<int, DateTimeOffset> AiringSchedule { get; init; }
+
+    public CalendarioObraAniList(
+        int? episodes,
+        string? status,
+        int? nextEpisodeNumber,
+        DateTimeOffset? nextAiringAtUtc,
+        IReadOnlyDictionary<int, DateTimeOffset>? airingSchedule)
+    {
+        Episodes = episodes;
+        Status = status;
+        NextEpisodeNumber = nextEpisodeNumber;
+        NextAiringAtUtc = nextAiringAtUtc;
+        AiringSchedule = StructuralEquality.CongelarDicionario(airingSchedule);
+    }
+
+    public bool Equals(CalendarioObraAniList? other)
+    {
+        if (ReferenceEquals(this, other)) { return true; }
+        if (other is null) { return false; }
+        return Episodes == other.Episodes
+            && string.Equals(Status, other.Status, StringComparison.Ordinal)
+            && NextEpisodeNumber == other.NextEpisodeNumber
+            && NextAiringAtUtc == other.NextAiringAtUtc
+            && StructuralEquality.DicionariosIguais(AiringSchedule, other.AiringSchedule);
+    }
+
+    public override int GetHashCode() => HashCode.Combine(
+        Episodes,
+        Status,
+        NextEpisodeNumber,
+        NextAiringAtUtc,
+        StructuralEquality.HashDicionario(AiringSchedule));
+}
 
 /// <summary>Value Object imutável para diagnóstico granular de conexão do downloader.</summary>
 public sealed record DiagnosticoConexaoDownloader(

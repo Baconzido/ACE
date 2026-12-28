@@ -21,6 +21,7 @@ public sealed class MpcHcWindowsAdapter : IPlayerPort, IDisposable
     private readonly HttpClient _httpClient;
     private readonly bool _ownsHttpClient;
     private readonly Func<IReadOnlyList<string>, Process?> _processStarter;
+    private readonly Lock _procLock = new();
     private Process? _processo;
     private string? _ultimoArquivo;
 
@@ -59,8 +60,15 @@ public sealed class MpcHcWindowsAdapter : IPlayerPort, IDisposable
 
         try
         {
-            _processo = _processStarter(cmd);
-            _ultimoArquivo = caminhoAbs;
+            var novoProc = _processStarter(cmd);
+            Process? anterior;
+            lock (_procLock)
+            {
+                anterior = _processo;
+                _processo = novoProc;
+                _ultimoArquivo = caminhoAbs;
+            }
+            anterior?.Dispose();
             return Task.FromResult(true);
         }
         catch
@@ -81,10 +89,15 @@ public sealed class MpcHcWindowsAdapter : IPlayerPort, IDisposable
                 var dados = ExtrairVariaveisHtml(html);
                 if (dados.Count > 0)
                 {
-                    var filepath = dados.GetValueOrDefault("filepath");
+                    var filepath = dados.GetValueOrDefault("filepath")?.Trim();
                     if (string.IsNullOrEmpty(filepath))
                     {
-                        filepath = _ultimoArquivo;
+                        return new PlayerSessionStatus(
+                            IsRunning: false,
+                            Filepath: null,
+                            PositionMs: 0,
+                            DurationMs: 0,
+                            State: 0);
                     }
                     return new PlayerSessionStatus(
                         IsRunning: true,
@@ -104,15 +117,22 @@ public sealed class MpcHcWindowsAdapter : IPlayerPort, IDisposable
             // Fallback para processo / INI portátil / Registro Windows.
         }
 
-        var emExecucao = _processo is not null && !_processo.HasExited;
-        var posFallback = LerPosicaoIniPortatil(_exePath, _ultimoArquivo);
+        bool emExecucao;
+        string? ultimoArquivo;
+        lock (_procLock)
+        {
+            ultimoArquivo = _ultimoArquivo;
+            try { emExecucao = _processo is not null && !_processo.HasExited; }
+            catch { emExecucao = false; }
+        }
+        var posFallback = LerPosicaoIniPortatil(_exePath, ultimoArquivo);
         if (posFallback <= 0)
         {
-            posFallback = LerPosicaoRegistroWindows(_ultimoArquivo);
+            posFallback = LerPosicaoRegistroWindows(ultimoArquivo);
         }
         return new PlayerSessionStatus(
             IsRunning: emExecucao,
-            Filepath: _ultimoArquivo,
+            Filepath: ultimoArquivo,
             PositionMs: posFallback,
             DurationMs: 0,
             State: emExecucao ? 2 : 0);
@@ -120,16 +140,22 @@ public sealed class MpcHcWindowsAdapter : IPlayerPort, IDisposable
 
     public void Parar()
     {
-        if (_processo is null)
+        Process? proc;
+        lock (_procLock)
+        {
+            proc = _processo;
+            _processo = null;
+        }
+        if (proc is null)
         {
             return;
         }
         try
         {
-            if (!_processo.HasExited)
+            if (!proc.HasExited)
             {
-                _processo.Kill(entireProcessTree: true);
-                _processo.WaitForExit(2000);
+                proc.Kill(entireProcessTree: true);
+                proc.WaitForExit(2000);
             }
         }
         catch
@@ -138,8 +164,7 @@ public sealed class MpcHcWindowsAdapter : IPlayerPort, IDisposable
         }
         finally
         {
-            _processo.Dispose();
-            _processo = null;
+            proc.Dispose();
         }
     }
 
@@ -192,7 +217,7 @@ public sealed class MpcHcWindowsAdapter : IPlayerPort, IDisposable
                 {
                     continue;
                 }
-                if (string.Equals(Path.GetFullPath(nomeVal), alvo, StringComparison.OrdinalIgnoreCase)
+                if (CaminhoCorresponde(nomeVal, alvo)
                     && pares.TryGetValue($"file position {idx}", out var posVal)
                     && long.TryParse(posVal, NumberStyles.Integer, CultureInfo.InvariantCulture, out var posBruta))
                 {
@@ -224,7 +249,7 @@ public sealed class MpcHcWindowsAdapter : IPlayerPort, IDisposable
                 {
                     continue;
                 }
-                if (string.Equals(Path.GetFullPath(nomeVal), alvo, StringComparison.OrdinalIgnoreCase))
+                if (CaminhoCorresponde(nomeVal, alvo))
                 {
                     var posRaw = key.GetValue($"File Position {idx}");
                     if (posRaw is not null && long.TryParse(Convert.ToString(posRaw, CultureInfo.InvariantCulture), out var posBruta))
@@ -305,10 +330,28 @@ public sealed class MpcHcWindowsAdapter : IPlayerPort, IDisposable
 
     public void Dispose()
     {
-        _processo?.Dispose();
+        Process? proc;
+        lock (_procLock)
+        {
+            proc = _processo;
+            _processo = null;
+        }
+        proc?.Dispose();
         if (_ownsHttpClient)
         {
             _httpClient.Dispose();
+        }
+    }
+
+    private static bool CaminhoCorresponde(string candidato, string alvoAbsoluto)
+    {
+        try
+        {
+            return string.Equals(Path.GetFullPath(candidato), alvoAbsoluto, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
         }
     }
 }

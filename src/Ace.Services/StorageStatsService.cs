@@ -93,7 +93,7 @@ public sealed class StorageStatsService
                 var tam = Math.Max(0, _fs.ObterTamanhoArquivo(caminho));
                 bytesPorEpisodio[ep.EpisodeId] = tam;
 
-                var chave = _fs.ObterChaveInode(caminho) ?? $"path:{Path.GetFullPath(caminho)}";
+                var chave = CalculadoraArmazenamentoInode.ObterChaveArquivo(_fs, caminho);
                 if (inodesObra.Add(chave) && inodesVistosGlobal.Add(chave))
                 {
                     totalObra += tam;
@@ -129,6 +129,7 @@ public sealed class StorageStatsService
 
         var idsLimpando = assistidos.Select(e => e.EpisodeId).ToHashSet(StringComparer.Ordinal);
         var removidos = 0;
+        var falhas = 0;
         long bytesLiberados = 0;
         var hashesRemovidos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rawsProcessados = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -136,9 +137,14 @@ public sealed class StorageStatsService
         foreach (var ep in assistidos)
         {
             encerrarPlayerCallback?.Invoke(ep.EpisodeId);
-            var (qtdRem, tamRem) = RemoverProcessadoEpisodio(ep);
+            var (podeLimparPonteiro, qtdRem, tamRem, bloqueado) = RemoverProcessadoEpisodio(ep);
             removidos += qtdRem;
             bytesLiberados += tamRem;
+            if (bloqueado || !podeLimparPonteiro)
+            {
+                falhas++;
+                continue;
+            }
 
             var limparRaw = await LimparTorrentETempEpisodioAsync(
                 ep, idsLimpando, hashesRemovidos, rawsProcessados, ct).ConfigureAwait(false);
@@ -147,30 +153,40 @@ public sealed class StorageStatsService
 
         LimparPastasTempVaziasObra(anilistId);
         var msg = $"Limpeza concluída: {removidos} arquivo(s) removido(s), {Formatadores.FormatarTamanhoBytes(bytesLiberados)} liberado(s).";
+        if (falhas > 0)
+        {
+            msg = $"{msg} {falhas} arquivo(s) em uso ou protegido(s) foram mantidos.";
+        }
         return new ResultadoLimpezaAssistidos(anilistId, removidos, bytesLiberados, msg);
     }
 
-    private (int Removidos, long Bytes) RemoverProcessadoEpisodio(TrackedEpisode ep)
+    private (bool PodeLimparPonteiro, int Removidos, long Bytes, bool Bloqueado) RemoverProcessadoEpisodio(TrackedEpisode ep)
     {
         var proc = ep.ProcessedFilePath;
-        if (string.IsNullOrWhiteSpace(proc) || string.IsNullOrWhiteSpace(_libraryDir))
+        if (string.IsNullOrWhiteSpace(proc))
         {
-            return (0, 0);
+            return (true, 0, 0, false);
         }
-        if (!CaminhosPipeline.PodeModificarArquivoBiblioteca(proc, ep.RawFilePath, _libraryDir, _tempDownloadsDir).PodeModificar
-            || !_fs.ArquivoExiste(proc))
+        if (!_fs.ArquivoExiste(proc))
         {
-            return (0, 0);
+            return (true, 0, 0, false);
+        }
+        if (string.IsNullOrWhiteSpace(_libraryDir)
+            || !CaminhosPipeline.PodeModificarArquivoBiblioteca(proc, ep.RawFilePath, _libraryDir, _tempDownloadsDir).PodeModificar)
+        {
+            return (false, 0, 0, true);
         }
         try
         {
             var tam = Math.Max(0, _fs.ObterTamanhoArquivo(proc));
             _fs.RemoverArquivo(proc);
-            return (1, tam);
+            return !_fs.ArquivoExiste(proc)
+                ? (true, 1, tam, false)
+                : (false, 0, 0, true);
         }
         catch
         {
-            return (0, 0);
+            return (false, 0, 0, true);
         }
     }
 

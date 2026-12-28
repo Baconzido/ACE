@@ -135,14 +135,16 @@ public sealed class ConfigAndPathsTests : IDisposable
         File.WriteAllText(antigo, "antigo");
         File.SetLastWriteTime(antigo, DateTime.Now.AddDays(-10));
 
-        using var logger = new AceFileLogger(logDir, "INFO");
-        Assert.False(File.Exists(antigo));
+        using (var logger = new AceFileLogger(logDir, "INFO"))
+        {
+            Assert.False(File.Exists(antigo));
 
-        logger.RegistrarLinha("10:00:00 [DEBUG] ignorado em INFO");
-        logger.RegistrarLinha("10:00:01 [INFO] registrado em INFO");
+            logger.RegistrarLinha("10:00:00 [DEBUG] ignorado em INFO");
+            logger.RegistrarLinha("10:00:01 [INFO] registrado em INFO");
 
-        logger.DefinirNivel("DEBUG");
-        logger.RegistrarLinha("10:00:02 [DEBUG] visivel em DEBUG");
+            logger.DefinirNivel("DEBUG");
+            logger.RegistrarLinha("10:00:02 [DEBUG] visivel em DEBUG");
+        }
 
         var hoje = Path.Combine(logDir, $"ace_{DateTime.Now:yyyyMMdd}.log");
         Assert.True(File.Exists(hoje));
@@ -150,5 +152,80 @@ public sealed class ConfigAndPathsTests : IDisposable
         Assert.DoesNotContain("ignorado em INFO", conteudo, StringComparison.Ordinal);
         Assert.Contains("registrado em INFO", conteudo, StringComparison.Ordinal);
         Assert.Contains("visivel em DEBUG", conteudo, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SalvarPreferenciasMesclando_ComArquivoBloqueadoPorOutroHandle_PropagaIOExceptionEPreservaJsonOriginal()
+    {
+        var prefsPath = Path.Combine(_tempDir, "preferencias.json");
+        const string jsonOriginal = """{"ACE_TEMA":"dos","ACE_LIBRARY_DIR":"D:\\MinhaBib","chave_usuario":"intacta"}""";
+        File.WriteAllText(prefsPath, jsonOriginal);
+
+        var store = new EnvJsonConfigStore(
+            diretorioExecucao: _tempDir,
+            diretorioProjeto: _tempDir,
+            processEnvOverride: new Dictionary<string, string>());
+
+        // FileShare.Delete bloqueia leitura concorrente mas permitiria File.Move sobrescrever o arquivo se o erro fosse engolido!
+        using (var lockHandle = new FileStream(prefsPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Delete))
+        {
+            Assert.Throws<IOException>(() => store.SalvarTema("clean"));
+        }
+
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
+        var doc = JsonDocument.Parse(File.ReadAllText(prefsPath));
+        Assert.Equal("dos", doc.RootElement.GetProperty("ACE_TEMA").GetString());
+        Assert.Equal(@"D:\MinhaBib", doc.RootElement.GetProperty("ACE_LIBRARY_DIR").GetString());
+        Assert.Equal("intacta", doc.RootElement.GetProperty("chave_usuario").GetString());
+
+        // Em JsonException comprovada, deve criar backup .corrompido.bak antes de recriar preferencias.json limpo
+        File.WriteAllText(prefsPath, "{json_invalido_truncado");
+        store.SalvarTema("clean");
+        Assert.True(File.Exists($"{prefsPath}.corrompido.bak"));
+        Assert.Equal("{json_invalido_truncado", File.ReadAllText($"{prefsPath}.corrompido.bak"));
+    }
+
+    [Fact]
+    public void EnvStore_SenhaComAspasEspacosECaracteresEspeciais_FazRoundtripExatoERejeitaQuebraDeLinha()
+    {
+        var envPath = Path.Combine(_tempDir, ".env");
+        var store = new EnvJsonConfigStore(
+            diretorioExecucao: _tempDir,
+            diretorioProjeto: _tempDir,
+            processEnvOverride: new Dictionary<string, string>());
+
+        var baseCfg = store.Carregar();
+        foreach (var senhaComplexa in new[] { "  \"s3nh@#\\ complexa'\"  ", "\"s3nh@#\\sem_espacos'\"", "'apenas_aspas_simples'" })
+        {
+            store.Salvar(envPath, baseCfg with { QbPassword = senhaComplexa });
+            store.Resetar();
+            var recarregada = store.Carregar();
+            Assert.Equal(senhaComplexa, recarregada.QbPassword);
+        }
+
+        Assert.ThrowsAny<ArgumentException>(() =>
+            store.Salvar(envPath, baseCfg with { QbPassword = "linha1\nACE_DEV_MODE=true" }));
+        Assert.ThrowsAny<ArgumentException>(() =>
+            store.Salvar(envPath, baseCfg with { AnimescheduleApiKey = "token\r\nINJETADO=1" }));
+    }
+
+    [Fact]
+    public void SeasonCacheStore_ComSeasonComPathTraversal_DeveLancarArgumentOutOfRangeException()
+    {
+        var capasDir = Directory.CreateDirectory(Path.Combine(_tempDir, "capas_seguras")).FullName;
+        var capaImportante = Path.Combine(capasDir, "101.jpg");
+        File.WriteAllBytes(capaImportante, [1, 2, 3, 4]);
+
+        var seasonCache = new SeasonCacheStore(capasDir: capasDir);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => seasonCache.ResolverCaminhoCache(@"..\..\segredo", 2025));
+        Assert.Throws<ArgumentOutOfRangeException>(() => seasonCache.Salvar([new SeasonCatalogEntry(1, "Teste")], "../FALL", 2025));
+        Assert.Throws<ArgumentOutOfRangeException>(() => seasonCache.Carregar(new HashSet<int>(), "OUTONO", 2025));
+        Assert.Throws<ArgumentOutOfRangeException>(() => seasonCache.ResolverCaminhoCache("WINTER", 1800));
+
+        seasonCache.Salvar([new SeasonCatalogEntry(101, "Frieren")], "FALL", 2023);
+        var limpeza = seasonCache.LimparDisco();
+        Assert.True(limpeza["cache_temporada_removido"] >= 1);
+        Assert.True(File.Exists(capaImportante), "SeasonCacheStore.LimparDisco() não deve apagar imagens de capa.");
     }
 }

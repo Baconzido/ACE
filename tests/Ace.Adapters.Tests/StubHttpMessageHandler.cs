@@ -6,6 +6,8 @@ internal sealed class StubHttpMessageHandler : HttpMessageHandler
     private readonly Func<HttpRequestMessage, int, Task<HttpResponseMessage>> _responder;
     private int _callCount;
 
+    private readonly Lock _requestsLock = new();
+
     public List<(HttpMethod Method, string Url, string? Body)> Requests { get; } = [];
 
     public StubHttpMessageHandler(Func<HttpRequestMessage, int, Task<HttpResponseMessage>> responder)
@@ -26,7 +28,10 @@ internal sealed class StubHttpMessageHandler : HttpMessageHandler
         var body = request.Content is not null
             ? await request.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false)
             : null;
-        Requests.Add((request.Method, request.RequestUri?.ToString() ?? string.Empty, body));
+        lock (_requestsLock)
+        {
+            Requests.Add((request.Method, request.RequestUri?.ToString() ?? string.Empty, body));
+        }
         return await _responder(request, idx).ConfigureAwait(false);
     }
 }

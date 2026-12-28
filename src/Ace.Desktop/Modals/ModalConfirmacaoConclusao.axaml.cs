@@ -32,20 +32,28 @@ public sealed partial class ModalConfirmacaoConclusao : Window
 
     private void OnCancelarClick(object? sender, RoutedEventArgs e) => Close(false);
 
-    private async void OnApenasAssistidoClick(object? sender, RoutedEventArgs e)
+    private void OnApenasAssistidoClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         SetBotoesHabilitados(false);
-        await _vm.ConcluirEpisodioAsync(_episodeId, excluirVideo: false, sempreExcluir: false).ConfigureAwait(true);
-        Close(true);
-    }
+        try
+        {
+            await _vm.ConcluirEpisodioAsync(_episodeId, excluirVideo: false, sempreExcluir: false).ConfigureAwait(true);
+            Close(true);
+        }
+        finally { SetBotoesHabilitados(true); }
+    }, msg => _vm.Rodape.MensagemStatus = $"Falha ao concluir episódio: {msg}");
 
-    private async void OnConcluirExcluirClick(object? sender, RoutedEventArgs e)
+    private void OnConcluirExcluirClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         SetBotoesHabilitados(false);
-        var lembrar = ChkLembrarEscolha.IsChecked == true;
-        await _vm.ConcluirEpisodioAsync(_episodeId, excluirVideo: true, sempreExcluir: lembrar).ConfigureAwait(true);
-        Close(true);
-    }
+        try
+        {
+            var lembrar = ChkLembrarEscolha.IsChecked == true;
+            await _vm.ConcluirEpisodioAsync(_episodeId, excluirVideo: true, sempreExcluir: lembrar).ConfigureAwait(true);
+            Close(true);
+        }
+        finally { SetBotoesHabilitados(true); }
+    }, msg => _vm.Rodape.MensagemStatus = $"Falha ao concluir episódio: {msg}");
 
     private void SetBotoesHabilitados(bool enabled)
     {

@@ -36,9 +36,11 @@ public static class DoomEasterEggNavigator
         }
 
         _aberto = true;
+        RecursoDoomLazy? recurso = null;
+        var descarteDiferido = false;
         try
         {
-            using var recurso = CriarPortaSobDemanda(vm.ModoMock);
+            recurso = CriarPortaSobDemanda(vm.ModoMock);
             var owner = origemVisual as Window ?? (origemVisual is not null ? TopLevel.GetTopLevel(origemVisual) as Window : null);
             var modal = new ModalDoomEasterEgg(vm, recurso.Port, owner);
             if (owner is not null)
@@ -47,16 +49,31 @@ public static class DoomEasterEggNavigator
             }
             else
             {
+                var recursoLocal = recurso;
+                modal.Closed += (_, _) =>
+                {
+                    recursoLocal.Dispose();
+                    _aberto = false;
+                    if (controleFocoRestaurar is not null)
+                    {
+                        Dispatcher.UIThread.Post(() => controleFocoRestaurar.Focus());
+                    }
+                };
+                descarteDiferido = true;
                 modal.Show();
             }
             return true;
         }
         finally
         {
-            _aberto = false;
-            if (controleFocoRestaurar is not null)
+            if (!descarteDiferido)
             {
-                Dispatcher.UIThread.Post(() => controleFocoRestaurar.Focus());
+                recurso?.Dispose();
+                _aberto = false;
+                if (controleFocoRestaurar is not null)
+                {
+                    Dispatcher.UIThread.Post(() => controleFocoRestaurar.Focus());
+                }
             }
         }
     }

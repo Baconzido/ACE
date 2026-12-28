@@ -6,16 +6,18 @@ namespace Ace.Presentation.ViewModels;
 /// <summary>ViewModel Zero-GUI para diagnóstico de disco, limpeza segura de sobras e migração da Biblioteca.</summary>
 public sealed class ArmazenamentoViewModel : ViewModelBase
 {
-    private readonly IAppControllerPort _controller;
+    private readonly IArmazenamentoControllerPort _controller;
+    private readonly Action<Action> _dispatchUi;
     private DiagnosticoArmazenamentoDisco _diagnostico = new();
     private ResultadoMigracaoBiblioteca? _ultimaAvaliacao;
     private string _destinoMigracao = string.Empty;
     private string _statusMensagem = "Clique em Atualizar Diagnóstico para medir o uso real de disco.";
     private bool _ocupado;
 
-    public ArmazenamentoViewModel(IAppControllerPort controller)
+    public ArmazenamentoViewModel(IArmazenamentoControllerPort controller, IInterfaceGraficaPort? gui = null)
     {
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
+        _dispatchUi = gui is not null ? gui.Dispatch : static acao => acao();
     }
 
     public DiagnosticoArmazenamentoDisco Diagnostico
@@ -37,29 +39,10 @@ public sealed class ArmazenamentoViewModel : ViewModelBase
         }
     }
 
-    public ResultadoMigracaoBiblioteca? UltimaAvaliacao
-    {
-        get => _ultimaAvaliacao;
-        private set => SetField(ref _ultimaAvaliacao, value);
-    }
-
-    public string DestinoMigracao
-    {
-        get => _destinoMigracao;
-        set => SetField(ref _destinoMigracao, value);
-    }
-
-    public string StatusMensagem
-    {
-        get => _statusMensagem;
-        set => SetField(ref _statusMensagem, value);
-    }
-
-    public bool Ocupado
-    {
-        get => _ocupado;
-        private set => SetField(ref _ocupado, value);
-    }
+    public ResultadoMigracaoBiblioteca? UltimaAvaliacao { get => _ultimaAvaliacao; private set => SetField(ref _ultimaAvaliacao, value); }
+    public string DestinoMigracao { get => _destinoMigracao; set => SetField(ref _destinoMigracao, value); }
+    public string StatusMensagem { get => _statusMensagem; set => SetField(ref _statusMensagem, value); }
+    public bool Ocupado { get => _ocupado; private set => SetField(ref _ocupado, value); }
 
     public string EspacoBibliotecaTexto => $"Biblioteca: {Formatadores.FormatarTamanhoBytes(Diagnostico.BytesBiblioteca)}";
     public string EspacoDownloadsTexto => $"Downloads temporários: {Formatadores.FormatarTamanhoBytes(Diagnostico.BytesDownloads)}";
@@ -78,48 +61,43 @@ public sealed class ArmazenamentoViewModel : ViewModelBase
 
     public async Task AtualizarDiagnosticoAsync(CancellationToken ct = default)
     {
-        Ocupado = true;
+        NaUi(() => Ocupado = true);
         try
         {
-            Diagnostico = await _controller.InspecionarArmazenamentoAsync(ct).ConfigureAwait(false);
-            StatusMensagem = $"Diagnóstico atualizado ({SobrasTexto}).";
+            var diag = await _controller.InspecionarArmazenamentoAsync(ct).ConfigureAwait(false);
+            NaUi(() => { Diagnostico = diag; StatusMensagem = $"Diagnóstico atualizado ({SobrasTexto})."; });
         }
-        finally
-        {
-            Ocupado = false;
-        }
+        finally { NaUi(() => Ocupado = false); }
     }
 
     public ResultadoMigracaoBiblioteca AvaliarMigracao(string? destino = null)
     {
         var alvo = string.IsNullOrWhiteSpace(destino) ? DestinoMigracao : destino.Trim();
-        DestinoMigracao = alvo;
         var res = _controller.AvaliarMigracaoBiblioteca(alvo);
-        UltimaAvaliacao = res;
-        StatusMensagem = res.Message;
+        NaUi(() =>
+        {
+            DestinoMigracao = alvo;
+            UltimaAvaliacao = res;
+            StatusMensagem = res.Message;
+        });
         return res;
     }
 
     public async Task<ResultadoMigracaoBiblioteca> ExecutarMigracaoAsync(CancellationToken ct = default)
     {
-        Ocupado = true;
+        var destino = DestinoMigracao;
+        NaUi(() => Ocupado = true);
         try
         {
-            var res = await _controller.MigrarBibliotecaAsync(DestinoMigracao, ct).ConfigureAwait(false);
-            UltimaAvaliacao = res;
-            StatusMensagem = res.Message;
-            Diagnostico = await _controller.InspecionarArmazenamentoAsync(ct).ConfigureAwait(false);
+            var res = await _controller.MigrarBibliotecaAsync(destino, ct).ConfigureAwait(false);
+            var diag = await _controller.InspecionarArmazenamentoAsync(ct).ConfigureAwait(false);
+            NaUi(() => { UltimaAvaliacao = res; StatusMensagem = res.Message; Diagnostico = diag; });
             return res;
         }
-        finally
-        {
-            Ocupado = false;
-        }
+        finally { NaUi(() => Ocupado = false); }
     }
 
-    public Task<ResultadoLimpezaSobrasDisco> LimparSobrasAsync(
-        bool removerTorrentsOrfaos = true,
-        CancellationToken ct = default)
+    public Task<ResultadoLimpezaSobrasDisco> LimparSobrasAsync(bool removerTorrentsOrfaos = true, CancellationToken ct = default)
         => LimparSobrasAsync(true, false, removerTorrentsOrfaos, ct);
 
     public async Task<ResultadoLimpezaSobrasDisco> LimparSobrasAsync(
@@ -128,56 +106,48 @@ public sealed class ArmazenamentoViewModel : ViewModelBase
         bool removerTorrentsOrfaos = true,
         CancellationToken ct = default)
     {
-        Ocupado = true;
+        NaUi(() => Ocupado = true);
         try
         {
-            var res = await _controller.LimparSobrasDiscoAsync(
-                incluirSobrasTemp, incluirOrfaosBiblioteca, removerTorrentsOrfaos, ct).ConfigureAwait(false);
-            StatusMensagem = string.IsNullOrWhiteSpace(res.Mensagem)
+            var res = await _controller.LimparSobrasDiscoAsync(incluirSobrasTemp, incluirOrfaosBiblioteca, removerTorrentsOrfaos, ct).ConfigureAwait(false);
+            var msg = string.IsNullOrWhiteSpace(res.Mensagem)
                 ? $"Limpeza concluída: {res.ArquivosRemovidos} arquivo(s), {res.TorrentsRemovidos} torrent(s), {Formatadores.FormatarTamanhoBytes(res.BytesLiberados)} liberado(s)."
                 : res.Mensagem;
-            Diagnostico = await _controller.InspecionarArmazenamentoAsync(ct).ConfigureAwait(false);
+            var diag = await _controller.InspecionarArmazenamentoAsync(ct).ConfigureAwait(false);
+            NaUi(() => { StatusMensagem = msg; Diagnostico = diag; });
             return res;
         }
-        finally
-        {
-            Ocupado = false;
-        }
+        finally { NaUi(() => Ocupado = false); }
     }
 
     public async Task<ResultadoMigracaoBiblioteca> MigrarTempLegadoAsync(CancellationToken ct = default)
     {
-        Ocupado = true;
+        NaUi(() => Ocupado = true);
         try
         {
             var res = await _controller.MigrarTempDownloadsLegadoAsync(ct).ConfigureAwait(false);
-            StatusMensagem = res.Message;
-            Diagnostico = await _controller.InspecionarArmazenamentoAsync(ct).ConfigureAwait(false);
+            var diag = await _controller.InspecionarArmazenamentoAsync(ct).ConfigureAwait(false);
+            NaUi(() => { StatusMensagem = res.Message; Diagnostico = diag; });
             return res;
         }
-        finally
-        {
-            Ocupado = false;
-        }
+        finally { NaUi(() => Ocupado = false); }
     }
 
     public async Task<ResultadoOtimizacaoBiblioteca> OtimizarHardlinksAsync(CancellationToken ct = default)
     {
-        Ocupado = true;
+        NaUi(() => Ocupado = true);
         try
         {
             var res = await _controller.OtimizarHardlinksAsync(ct).ConfigureAwait(false);
-            StatusMensagem = string.IsNullOrWhiteSpace(res.Mensagem)
-                ? $"Hardlinks otimizados: {res.HardlinksCriados} criado(s)."
-                : res.Mensagem;
-            Diagnostico = await _controller.InspecionarArmazenamentoAsync(ct).ConfigureAwait(false);
+            var msg = string.IsNullOrWhiteSpace(res.Mensagem) ? $"Hardlinks otimizados: {res.HardlinksCriados} criado(s)." : res.Mensagem;
+            var diag = await _controller.InspecionarArmazenamentoAsync(ct).ConfigureAwait(false);
+            NaUi(() => { StatusMensagem = msg; Diagnostico = diag; });
             return res;
         }
-        finally
-        {
-            Ocupado = false;
-        }
+        finally { NaUi(() => Ocupado = false); }
     }
 
     public bool AbrirPastaBiblioteca() => _controller.AbrirPastaBiblioteca(null);
+
+    private void NaUi(Action acao) => _dispatchUi(acao);
 }

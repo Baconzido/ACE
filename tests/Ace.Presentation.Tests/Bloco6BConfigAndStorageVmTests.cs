@@ -15,6 +15,33 @@ public sealed class Bloco6BConfigAndStorageVmTests
         public void Close() { }
     }
 
+    private sealed class StrictThreadGuiPort : IInterfaceGraficaPort
+    {
+        private readonly ThreadLocal<bool> _emDispatch = new();
+        private int _dispatchChamadas;
+        public bool EstaNaUiThread => _emDispatch.Value;
+        public int DispatchChamadas => Volatile.Read(ref _dispatchChamadas);
+
+        public void Dispatch(Action callback)
+        {
+            var anterior = _emDispatch.Value;
+            _emDispatch.Value = true;
+            try
+            {
+                Interlocked.Increment(ref _dispatchChamadas);
+                callback();
+            }
+            finally
+            {
+                _emDispatch.Value = anterior;
+            }
+        }
+
+        public void Schedule(int delayMs, Action callback) { }
+        public void Run() { }
+        public void Close() { }
+    }
+
     [Fact]
     public void ShortcutsCatalog_DeveNormalizarEPreservarCustomizacoes()
     {
@@ -90,5 +117,58 @@ public sealed class Bloco6BConfigAndStorageVmTests
         var migracao = await stVm.ExecutarMigracaoAsync();
         Assert.True(migracao.Success);
         Assert.Equal(@"D:\Animes\AceBiblioteca", ctrl.ObterConfiguracaoAtual().LibraryDir);
+    }
+
+    [Fact]
+    public async Task ArmazenamentoEConfiguracoesVm_DevemDespacharTodasMutacoesObservaveisNaUiThread()
+    {
+        var ctrl = new MockAppController { SimularYieldAssincrono = true, SimularAtualizacaoDisponivel = true };
+        var gui = new StrictThreadGuiPort();
+        var cfgVm = new ConfiguracoesViewModel(ctrl, gui);
+        var stVm = cfgVm.Armazenamento;
+        var violacoes = new List<string>();
+
+        cfgVm.PropertyChanged += (_, e) => { if (!gui.EstaNaUiThread) { lock (violacoes) { violacoes.Add($"cfg.{e.PropertyName}"); } } };
+        stVm.PropertyChanged += (_, e) => { if (!gui.EstaNaUiThread) { lock (violacoes) { violacoes.Add($"st.{e.PropertyName}"); } } };
+
+        await stVm.AtualizarDiagnosticoAsync();
+        await stVm.LimparSobrasAsync();
+        await stVm.OtimizarHardlinksAsync();
+        await stVm.MigrarTempLegadoAsync();
+        stVm.AvaliarMigracao(@"D:\Animes\Novo");
+        await stVm.ExecutarMigracaoAsync();
+
+        await cfgVm.TestarConexaoQbAsync();
+        await cfgVm.IniciarQbGerenciadoAsync();
+        await cfgVm.BaixarTradutorAsync();
+        await cfgVm.BaixarMpchcAsync();
+        await cfgVm.InstalarViaWingetAsync("mkvtoolnix");
+        await cfgVm.AtualizarTradutorAsync();
+        await cfgVm.VerificarAtualizacoesAsync();
+        await cfgVm.PrepararAtualizacaoAceAsync();
+
+        Assert.Empty(violacoes);
+        Assert.True(gui.DispatchChamadas > 15);
+    }
+
+    [Fact]
+    public async Task MockAppController_DeveIniciarComDevModeDesativadoESerThreadSafe()
+    {
+        var ctrl = new MockAppController();
+        Assert.False(ctrl.ObterConfiguracaoAtual().DevMode);
+
+        var tarefas = Enumerable.Range(0, 12).Select(i => Task.Run(async () =>
+        {
+            for (var j = 0; j < 20; j++)
+            {
+                _ = ctrl.ListarWatchlistSnapshot();
+                _ = ctrl.ObterLogsRecentes();
+                if ((i + j) % 3 == 0) { await ctrl.AdicionarAWatchlistAsync(172463); }
+                else if ((i + j) % 3 == 1) { await ctrl.RemoverDaWatchlistAsync(172463); }
+                else { await ctrl.ExecutarCicloAgoraAsync(); }
+            }
+        }));
+
+        await Task.WhenAll(tarefas);
     }
 }

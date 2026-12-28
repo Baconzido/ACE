@@ -4,33 +4,63 @@ using System.Text.RegularExpressions;
 namespace Ace.Domain;
 
 /// <summary>Parser determinístico de nomenclatura de releases de animes (Nyaa / Fansubs).</summary>
-public static class ReleaseParser
+public static partial class ReleaseParser
 {
-    private static readonly Regex ReResolucao = new(@"(?i)\b(2160p|1080p|720p|480p)\b", RegexOptions.Compiled);
-    private static readonly Regex ReCodec = new(@"(?i)\b(x264|x265|h\.?264|h\.?265|hevc|avc)\b", RegexOptions.Compiled);
-    private static readonly Regex ReTemporadaEp = new(
-        @"(?i)\bS\d+\s*E(\d+(?:\.\d+)?)(?:v\d+)?\b(?!\s*(?:[-~]|to)\s*(?:S\d+\s*)?E?\d)",
-        RegexOptions.Compiled);
+    private const int RegexTimeoutMs = 1000;
 
-    private static readonly Regex ReEpisodioSimples = new(
-        @"(?:[-_\s]+|^)(\d+(?:\.\d+)?)(?:v\d+)?(?=[\s\(\[_]|\.mkv|\.mp4|$)",
-        RegexOptions.Compiled);
+    [GeneratedRegex(@"\b(2160p|1080p|720p|480p)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex ReResolucaoRegex();
 
-    private static readonly Regex ReRecap = new(@"(?i)\b(recap|special|sp)\b|\.5\b", RegexOptions.Compiled);
-    private static readonly Regex ReTemporadaIsolada = new(
-        @"(?i)(?:\bS0?\d{1,2}\b(?!\s*E\d)|\bSeasons?\s*0?\d{1,2}(?:\s*[-~]\s*0?\d{1,2})?\b|\b\d{1,2}(?:st|nd|rd|th)\s+Season\b)",
-        RegexOptions.Compiled);
+    [GeneratedRegex(@"\b(x264|x265|h\.?264|h\.?265|hevc|avc)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex ReCodecRegex();
 
-    private static readonly Regex ReColchetesOuParenteses = new(@"\[.*?\]|\(.*?\)", RegexOptions.Compiled);
-    private static readonly Regex RePontuacao = new(@"[^\w\s]", RegexOptions.Compiled);
-    private static readonly Regex ReEspacos = new(@"\s+", RegexOptions.Compiled);
-    private static readonly Regex ReCodecSep = new(@"[\s._-]+", RegexOptions.Compiled);
+    [GeneratedRegex(
+        @"\bS\d+\s*E(\d+(?:\.\d+)?)(?:v\d+)?\b(?!\s*(?:[-~]|to)\s*(?:S\d+\s*)?E?\d)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReTemporadaEpRegex();
+
+    [GeneratedRegex(
+        @"\s+[-–—]\s+0*(\d+(?:\.\d+)?)(?:v\d+)?(?=[\s\(\[\._\-]|\.(?:mkv|mp4|avi|m4v)$|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReEpisodioSeparadorRegex();
+
+    [GeneratedRegex(
+        @"\b(?:ep(?:isode)?\.?\s+|e(?=0*\d))0*(\d+(?:\.\d+)?)(?:v\d+)?(?=[\s\(\[\._\-]|\.(?:mkv|mp4|avi|m4v)$|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReEpisodioPrefixoRegex();
+
+    [GeneratedRegex(
+        @"(?:[-_\s]+|^)(\d+(?:\.\d+)?)(?:v\d+)?(?=[\s\(\[_]|\.(?:mkv|mp4|avi|m4v)$|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReEpisodioSimplesRegex();
+
+    [GeneratedRegex(@"\b(recap|special|sp)\b|\.5\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex ReRecapRegex();
+
+    [GeneratedRegex(
+        @"(?:\bS0?\d{1,2}\b(?!\s*E\d)|\bSeasons?\s*0?\d{1,2}(?:\s*[-~]\s*0?\d{1,2})?\b|\b\d{1,2}(?:st|nd|rd|th)\s+Season\b)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReTemporadaIsoladaRegex();
+
+    [GeneratedRegex(@"[^\w\s]|_", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex RePontuacaoRegex();
+
+    [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex ReEspacosRegex();
+
+    [GeneratedRegex(@"[\s._-]+", RegexOptions.CultureInvariant, RegexTimeoutMs)]
+    private static partial Regex ReCodecSepRegex();
 
     /// <summary>Remove pontuação e espaços múltiplos para comparação resiliente.</summary>
     public static string NormalizarTexto(string? texto)
     {
-        var limpo = RePontuacao.Replace((texto ?? string.Empty).ToLowerInvariant(), " ");
-        return ReEspacos.Replace(limpo, " ").Trim();
+        var limpo = RePontuacaoRegex().Replace((texto ?? string.Empty).ToLowerInvariant(), " ");
+        return ReEspacosRegex().Replace(limpo, " ").Trim();
     }
 
     public static string? ExtrairGrupo(string rawTitle) =>
@@ -38,7 +68,7 @@ public static class ReleaseParser
 
     public static string? ExtrairResolucao(string rawTitle)
     {
-        var match = ReResolucao.Match(rawTitle ?? string.Empty);
+        var match = ReResolucaoRegex().Match(rawTitle ?? string.Empty);
         return match.Success ? match.Groups[1].Value.ToLowerInvariant() : null;
     }
 
@@ -49,7 +79,7 @@ public static class ReleaseParser
         {
             return null;
         }
-        var limpo = ReCodecSep.Replace(codec.Trim().ToLowerInvariant(), string.Empty);
+        var limpo = ReCodecSepRegex().Replace(codec.Trim().ToLowerInvariant(), string.Empty);
         if (string.IsNullOrEmpty(limpo) || limpo == "qualquer")
         {
             return null;
@@ -64,26 +94,42 @@ public static class ReleaseParser
 
     public static string? ExtrairCodec(string rawTitle)
     {
-        var match = ReCodec.Match(rawTitle ?? string.Empty);
+        var match = ReCodecRegex().Match(rawTitle ?? string.Empty);
         return match.Success ? NormalizarCodec(match.Groups[1].Value) : null;
     }
 
     private static double? ExtrairEpisodioBruto(string rawTitle)
     {
         var cabecalho = ReleaseSanitizacao.ObterCabecalhoAntesPipe(rawTitle);
-        var matchSe = ReTemporadaEp.Match(cabecalho);
+        var matchSe = ReTemporadaEpRegex().Match(cabecalho);
         if (matchSe.Success && double.TryParse(matchSe.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var epSe))
         {
             return epSe;
         }
 
         var semGrupo = ReleaseSanitizacao.RemoverGrupoInicial(cabecalho);
-        var semTags = ReColchetesOuParenteses.Replace(semGrupo, " ");
-        var semTemp = ReTemporadaIsolada.Replace(semTags, " ");
+        var semTags = ReleaseSanitizacao.RemoverTagsColchetesEParenteses(semGrupo);
+        var semTemp = ReTemporadaIsoladaRegex().Replace(semTags, " ");
         var limpo = ReleaseSanitizacao.RemoverTokensTecnicos(semTemp);
 
+        var matchesSep = ReEpisodioSeparadorRegex().Matches(limpo);
+        if (matchesSep.Count > 0)
+        {
+            var primeiroSep = matchesSep[0];
+            if (double.TryParse(primeiroSep.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var epSep))
+            {
+                return epSep;
+            }
+        }
+
+        var matchPref = ReEpisodioPrefixoRegex().Match(limpo);
+        if (matchPref.Success && double.TryParse(matchPref.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var epPref))
+        {
+            return epPref;
+        }
+
         double? ultimo = null;
-        foreach (Match match in ReEpisodioSimples.Matches(limpo))
+        foreach (Match match in ReEpisodioSimplesRegex().Matches(limpo))
         {
             if (double.TryParse(match.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var epVal))
             {
@@ -114,7 +160,7 @@ public static class ReleaseParser
         {
             return true;
         }
-        return ReRecap.IsMatch(ReleaseSanitizacao.ObterCabecalhoAntesPipe(rawTitle));
+        return ReRecapRegex().IsMatch(ReleaseSanitizacao.ObterCabecalhoAntesPipe(rawTitle));
     }
 
     /// <summary>Realiza o parse completo de uma string de release do Nyaa (episódio único ou Batch).</summary>
@@ -172,66 +218,54 @@ public static class ReleaseParser
             IsDubladoPt: dubladoPt);
     }
 
-    /// <summary>Verifica se o título corresponde ao anime/aliases validando estritamente a temporada.</summary>
+    /// <summary>Verifica equivalência completa de título e compatibilidade estrita de temporada, Part/Cour e Final Season.</summary>
     public static bool CorrespondeAoAnime(
         string candidateTitle,
         string canonicalTitle,
         IReadOnlyList<string>? aliases = null,
         string rawTitle = "")
     {
-        var fonteMarcador = string.IsNullOrEmpty(rawTitle) ? candidateTitle : rawTitle;
-        var tempsRel = ReleaseSanitizacao.ExtrairTemporadasRelease(fonteMarcador);
+        var fonte = string.IsNullOrWhiteSpace(rawTitle) ? candidateTitle : rawTitle;
+        var segmentosRel = ReleaseSanitizacao.ExtrairSegmentosTituloRelease(fonte, removerMarcadoresTemporada: false);
+        if (segmentosRel.Count == 0 && !string.IsNullOrWhiteSpace(candidateTitle))
+        {
+            segmentosRel = [candidateTitle.Trim()];
+        }
+        if (segmentosRel.Count == 0)
+        {
+            return false;
+        }
+
+        var tempsRel = ExtrairTemporadasDoReleaseESegmentos(fonte, segmentosRel);
+        var parteRel = segmentosRel.Select(ReleaseSanitizacao.ExtrairParteDeTexto).FirstOrDefault(p => p.HasValue);
+        var finalRel = segmentosRel.Any(ReleaseSanitizacao.PossuiFinalSeason);
+
         var tempObra = ReleaseSanitizacao.ExtrairTemporadaObra(canonicalTitle, aliases);
+        var parteObra = ReleaseSanitizacao.ExtrairParteObra(canonicalTitle, aliases);
+        var finalObra = ReleaseSanitizacao.ObraEhFinalSeason(canonicalTitle, aliases);
 
-        if (tempsRel.Count > 0)
+        if (!MarcadoresTemporadaEParteCompativeis(tempsRel, parteRel, finalRel, tempObra, parteObra, finalObra))
         {
-            var tempEsperada = tempObra ?? 1;
-            if (!tempsRel.Contains(tempEsperada))
-            {
-                return false;
-            }
+            return false;
         }
 
-        var textosCand = new[] { NormalizarTexto(candidateTitle), NormalizarTexto(rawTitle) }
-            .Where(t => !string.IsNullOrEmpty(t))
-            .ToArray();
+        var candidatosNormalizados = ConstruirConjuntoTitulosRelease(segmentosRel);
+        var alvosNormalizados = ConstruirConjuntoTitulosObra(
+            canonicalTitle, aliases, tempsRel, parteRel, finalRel);
 
-        var alvos = aliases is null ? new[] { canonicalTitle } : new[] { canonicalTitle }.Concat(aliases);
-        foreach (var alvoBruto in alvos)
-        {
-            var alvo = NormalizarTexto(alvoBruto);
-            if (string.IsNullOrEmpty(alvo))
-            {
-                continue;
-            }
-
-            var padraoAlvo = $@"\b{Regex.Escape(alvo)}\b";
-            if (textosCand.Any(t => t == alvo || Regex.IsMatch(t, padraoAlvo)))
-            {
-                return true;
-            }
-
-            var (numTemp, baseBruta) = ReleaseSanitizacao.ExtrairTemporadaDeTituloObra(alvoBruto);
-            if (numTemp.HasValue && !string.IsNullOrEmpty(baseBruta))
-            {
-                var baseAlvo = NormalizarTexto(baseBruta);
-                if (!string.IsNullOrEmpty(baseAlvo) && tempsRel.Contains(numTemp.Value))
-                {
-                    var padraoBase = $@"\b{Regex.Escape(baseAlvo)}\b";
-                    if (textosCand.Any(t => t == baseAlvo || Regex.IsMatch(t, padraoBase)))
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+        return alvosNormalizados.Overlaps(candidatosNormalizados);
     }
 
     /// <summary>Verifica se o candidato satisfaz os critérios técnicos (ou obrigatórios se estrito=false).</summary>
     public static bool AtendePerfil(ReleaseCandidate candidate, SearchProfile profile, bool estrito = true)
     {
         if (candidate.IsRecap && profile.RecapPolicy == RecapPolicy.Ignorar)
+        {
+            return false;
+        }
+
+        var (_, _, _, _, engDubRaw) = ReleaseSanitizacao.ExtrairFlagsIdioma(candidate.RawTitle);
+        if (candidate.IsEnglishDubOnly || engDubRaw)
         {
             return false;
         }
@@ -249,15 +283,16 @@ public static class ReleaseParser
             return true;
         }
 
-        if (profile.PreferredGroups.Count > 0 && !string.IsNullOrEmpty(candidate.Group)
-            && candidate.Fonte is FonteRelease.Nyaa)
+        if (profile.PreferredGroups.Count > 0 && candidate.Fonte is FonteRelease.Nyaa)
         {
             var gruposAlvo = profile.PreferredGroups
                 .Where(g => !string.IsNullOrWhiteSpace(g))
-                .Select(g => g.ToLowerInvariant())
+                .Select(g => g.Trim().ToLowerInvariant())
                 .ToHashSet(StringComparer.Ordinal);
 
-            if (gruposAlvo.Count > 0 && !gruposAlvo.Contains(candidate.Group.ToLowerInvariant()))
+            if (gruposAlvo.Count > 0
+                && (string.IsNullOrWhiteSpace(candidate.Group)
+                    || !gruposAlvo.Contains(candidate.Group.Trim().ToLowerInvariant())))
             {
                 return false;
             }
@@ -273,7 +308,7 @@ public static class ReleaseParser
         return true;
     }
 
-    /// <summary>Pontua candidato priorizando PT-BR/Multi-Sub e penalizando English-Sub/English Dub.</summary>
+    /// <summary>Pontua candidato priorizando PT-BR/Multi-Sub e rejeitando dublagem inglesa isolada.</summary>
     public static int CalcularPontuacaoPerfil(ReleaseCandidate candidate, SearchProfile profile)
     {
         if (!AtendePerfil(candidate, profile, estrito: false))
@@ -296,7 +331,7 @@ public static class ReleaseParser
                 .Where(g => !string.IsNullOrWhiteSpace(g))
                 .Select(g => g.Trim().ToLowerInvariant())
                 .ToList();
-            var grpLow = candidate.Group.ToLowerInvariant();
+            var grpLow = candidate.Group.Trim().ToLowerInvariant();
             var idx = gruposAlvo.IndexOf(grpLow);
             if (idx >= 0)
             {
@@ -311,6 +346,139 @@ public static class ReleaseParser
             score += candidate.IsDubladoPt ? 60 : -40;
         }
         return Math.Max(1, score);
+    }
+
+    private static IReadOnlyList<int> ExtrairTemporadasDoReleaseESegmentos(
+        string fonte,
+        IReadOnlyList<string> segmentosRel)
+    {
+        var temps = ReleaseSanitizacao.ExtrairTemporadasRelease(fonte);
+        if (temps.Count > 0)
+        {
+            return temps;
+        }
+
+        var encontradas = new List<int>();
+        foreach (var seg in segmentosRel)
+        {
+            var (numTemp, _) = ReleaseSanitizacao.ExtrairTemporadaDeTituloObra(seg);
+            if (numTemp.HasValue && !encontradas.Contains(numTemp.Value))
+            {
+                encontradas.Add(numTemp.Value);
+            }
+        }
+        return encontradas;
+    }
+
+    private static bool MarcadoresTemporadaEParteCompativeis(
+        IReadOnlyList<int> tempsRel,
+        int? parteRel,
+        bool finalRel,
+        int? tempObra,
+        int? parteObra,
+        bool finalObra)
+    {
+        if (tempsRel.Count > 0)
+        {
+            var tempEsperada = tempObra ?? 1;
+            if (!tempsRel.Contains(tempEsperada))
+            {
+                return false;
+            }
+        }
+
+        if (finalRel && !finalObra)
+        {
+            return false;
+        }
+
+        if (finalObra && !finalRel && !(tempObra is >= 2 && tempsRel.Contains(tempObra.Value)))
+        {
+            return false;
+        }
+
+        if (parteRel.HasValue)
+        {
+            var parteEsperada = parteObra ?? 1;
+            if (parteRel.Value != parteEsperada)
+            {
+                return false;
+            }
+        }
+        else if (parteObra is >= 2)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static HashSet<string> ConstruirConjuntoTitulosRelease(IReadOnlyList<string> segmentosRel)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var seg in segmentosRel)
+        {
+            var norm = NormalizarTexto(seg);
+            if (!string.IsNullOrEmpty(norm))
+            {
+                set.Add(norm);
+            }
+            var baseSemMarcadores = NormalizarTexto(ReleaseSanitizacao.RemoverMarcadoresTemporadaEParte(seg));
+            if (!string.IsNullOrEmpty(baseSemMarcadores))
+            {
+                set.Add(baseSemMarcadores);
+            }
+        }
+        return set;
+    }
+
+    private static HashSet<string> ConstruirConjuntoTitulosObra(
+        string canonicalTitle,
+        IReadOnlyList<string>? aliases,
+        IReadOnlyList<int> tempsRel,
+        int? parteRel,
+        bool finalRel)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        var alvos = aliases is null ? [canonicalTitle] : new[] { canonicalTitle }.Concat(aliases);
+
+        foreach (var alvoBruto in alvos)
+        {
+            if (string.IsNullOrWhiteSpace(alvoBruto))
+            {
+                continue;
+            }
+
+            var alvoNorm = NormalizarTexto(alvoBruto);
+            if (!string.IsNullOrEmpty(alvoNorm))
+            {
+                set.Add(alvoNorm);
+            }
+
+            var semAnoParenteses = NormalizarTexto(ReleaseSanitizacao.RemoverTagsColchetesEParenteses(alvoBruto));
+            if (!string.IsNullOrEmpty(semAnoParenteses))
+            {
+                set.Add(semAnoParenteses);
+            }
+
+            var (numTemp, _) = ReleaseSanitizacao.ExtrairTemporadaDeTituloObra(alvoBruto);
+            var numParte = ReleaseSanitizacao.ExtrairParteDeTexto(alvoBruto);
+            var ehFinal = ReleaseSanitizacao.PossuiFinalSeason(alvoBruto);
+
+            var podeUsarBase = (numTemp.HasValue && tempsRel.Contains(numTemp.Value))
+                || (numParte.HasValue && parteRel == numParte.Value)
+                || (ehFinal && finalRel);
+
+            if (podeUsarBase)
+            {
+                var baseAlvo = NormalizarTexto(ReleaseSanitizacao.RemoverMarcadoresTemporadaEParte(alvoBruto));
+                if (!string.IsNullOrEmpty(baseAlvo))
+                {
+                    set.Add(baseAlvo);
+                }
+            }
+        }
+        return set;
     }
 
     private static int PontuarCodec(ReleaseCandidate candidate, SearchProfile profile)

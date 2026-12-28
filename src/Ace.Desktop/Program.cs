@@ -13,6 +13,8 @@ namespace Ace.Desktop;
 /// <summary>Ponto de entrada do ACE (.NET 10 + Avalonia) com suporte a --check, --mock-check e --mock.</summary>
 public static class Program
 {
+    public const string NomeMutexInstanciaUnica = @"Local\ACE_MediaPVR_SingleInstance_Mutex";
+
     public static bool ModoMockAtivo { get; private set; }
     public static string? TemaInicialOverride { get; private set; }
 
@@ -35,14 +37,43 @@ public static class Program
                 : ExecutarMockCheckAsync().GetAwaiter().GetResult();
         }
 
-        ModoMockAtivo = args.Any(a => string.Equals(a, "--mock", StringComparison.OrdinalIgnoreCase));
-        TemaInicialOverride = ExtrairValorArgumento(args, "--tema");
-        if (!string.IsNullOrWhiteSpace(TemaInicialOverride) && !ModoMockAtivo)
+        if (!TentarAdquirirInstanciaUnica(out var singleInstanceMutex))
         {
-            new EnvJsonConfigStore().SalvarTema(ThemeTokens.ResolverChaveTema(TemaInicialOverride));
+            return 0;
         }
-        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
-        return 0;
+        using (singleInstanceMutex)
+        {
+            ModoMockAtivo = args.Any(a => string.Equals(a, "--mock", StringComparison.OrdinalIgnoreCase));
+            TemaInicialOverride = ExtrairValorArgumento(args, "--tema");
+            if (!string.IsNullOrWhiteSpace(TemaInicialOverride) && !ModoMockAtivo)
+            {
+                new EnvJsonConfigStore().SalvarTema(ThemeTokens.ResolverChaveTema(TemaInicialOverride));
+            }
+            BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+            return 0;
+        }
+    }
+
+    private static bool TentarAdquirirInstanciaUnica(out Mutex? mutex)
+    {
+        bool criado;
+        try
+        {
+            mutex = new Mutex(initiallyOwned: true, NomeMutexInstanciaUnica, out criado);
+        }
+        catch (AbandonedMutexException)
+        {
+            mutex = new Mutex(initiallyOwned: true, NomeMutexInstanciaUnica, out _);
+            return true;
+        }
+        if (!criado)
+        {
+            Console.Error.WriteLine("[AVISO] Outra instância do ACE já está em execução.");
+            mutex.Dispose();
+            mutex = null;
+            return false;
+        }
+        return true;
     }
 
     private static string? ExtrairValorArgumento(string[] args, string flag)

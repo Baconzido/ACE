@@ -16,11 +16,16 @@ public sealed class GradeSemanalViewModel : ViewModelBase
     private int _limiteVisivel = SeasonGridState.TamanhoPaginaPadrao;
     private int _totalFiltrados;
     private string _contagemTexto = "Nenhum anime carregado";
+    private bool _temMaisParaCarregar;
+    private string _botaoCarregarMaisTexto = string.Empty;
+    private readonly TimeProvider _timeProvider;
     private bool _devMode;
 
-    public GradeSemanalViewModel()
+    public GradeSemanalViewModel(TimeProvider? timeProvider = null)
     {
-        (_estacaoSelecionada, _anoSelecionado) = Formatadores.ObterEstacaoEAnoAtuais(uppercase: true);
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        (_estacaoSelecionada, _anoSelecionado) = Formatadores.ObterEstacaoEAnoAtuais(
+            _timeProvider.GetUtcNow(), uppercase: true);
     }
 
     public int DiaSelecionado
@@ -63,10 +68,8 @@ public sealed class GradeSemanalViewModel : ViewModelBase
     public int TotalFiltrados { get => _totalFiltrados; private set => SetField(ref _totalFiltrados, value); }
     public IReadOnlyList<AnimeSeasonCardDto> Filtrada { get => _filtrada; private set => SetField(ref _filtrada, value); }
     public string ContagemTexto { get => _contagemTexto; private set => SetField(ref _contagemTexto, value); }
-    public bool TemMaisParaCarregar => _filtrada.Count < _totalFiltrados;
-    public string BotaoCarregarMaisTexto => TemMaisParaCarregar
-        ? $"Carregar mais ({_totalFiltrados - _filtrada.Count} restantes)"
-        : string.Empty;
+    public bool TemMaisParaCarregar { get => _temMaisParaCarregar; private set => SetField(ref _temMaisParaCarregar, value); }
+    public string BotaoCarregarMaisTexto { get => _botaoCarregarMaisTexto; private set => SetField(ref _botaoCarregarMaisTexto, value); }
 
     public IReadOnlyList<AnimeSeasonCardDto> ObterBruta() => _bruta;
 
@@ -84,7 +87,8 @@ public sealed class GradeSemanalViewModel : ViewModelBase
         }).ToArray();
         if (selecionarDiaInicial)
         {
-            var weekdayHoje = ((int)DateTime.Now.DayOfWeek + 6) % 7;
+            var agoraLocal = TimeZoneInfo.ConvertTime(_timeProvider.GetUtcNow(), _timeProvider.LocalTimeZone);
+            var weekdayHoje = ((int)agoraLocal.DayOfWeek + 6) % 7;
             _diaSelecionado = SeasonGridState.EscolherDiaInicial(_bruta, weekdayHoje, _estacaoSelecionada, _anoSelecionado);
             RaisePropertyChanged(nameof(DiaSelecionado));
         }
@@ -151,7 +155,8 @@ public sealed class GradeSemanalViewModel : ViewModelBase
         TotalFiltrados = todos.Count;
         Filtrada = SeasonGridState.Paginar(todos, _limiteVisivel);
         ContagemTexto = SeasonGridState.FormatarContagem(todos.Count, _bruta.Count);
-        RaisePropertyChanged(nameof(TemMaisParaCarregar));
-        RaisePropertyChanged(nameof(BotaoCarregarMaisTexto));
+        var temMais = Filtrada.Count < _totalFiltrados;
+        TemMaisParaCarregar = temMais;
+        BotaoCarregarMaisTexto = temMais ? $"Carregar mais ({_totalFiltrados - Filtrada.Count} restantes)" : string.Empty;
     }
 }

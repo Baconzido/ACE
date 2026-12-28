@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace Ace.Architecture.Tests;
@@ -147,5 +148,84 @@ public sealed class ReleaseAndPackagingTests
 
         Assert.Contains($"{Ace.Domain.InfoVersao.UrlTradutorRepo}/releases", conteudo, StringComparison.Ordinal);
         Assert.DoesNotContain("CaioRosa96/TradutorLegendas26", conteudo, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void InfoVersao_DeveCorresponderExatamenteAVersaoDoDirectoryBuildProps()
+    {
+        var raiz = ObterRaizRepositorio();
+        var propsDoc = XDocument.Load(Path.Combine(raiz, "Directory.Build.props"));
+        var pg = propsDoc.Root?.Element("PropertyGroup");
+        Assert.NotNull(pg);
+
+        var versaoProps = pg!.Element("Version")?.Value.Trim();
+        var infoVersionProps = pg.Element("InformationalVersion")?.Value.Trim();
+        Assert.Equal(Ace.Domain.InfoVersao.Numero, versaoProps);
+        Assert.Equal(Ace.Domain.InfoVersao.Numero, infoVersionProps);
+
+        var issConteudo = File.ReadAllText(Path.Combine(raiz, "packaging", "ace_setup.iss"));
+        Assert.Contains("AppMutex=Local\\ACE_MediaPVR_SingleInstance_Mutex", issConteudo, StringComparison.Ordinal);
+
+        var programConteudo = File.ReadAllText(Path.Combine(raiz, "src", "Ace.Desktop", "Program.cs"));
+        Assert.Contains(@"Local\ACE_MediaPVR_SingleInstance_Mutex", programConteudo, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DocumentacaoVersionada_NaoDeveConterLinksRelativosQuebradosNemFileUris()
+    {
+        var raiz = ObterRaizRepositorio();
+        var docs = new List<string>
+        {
+            Path.Combine(raiz, "README.md"),
+            Path.Combine(raiz, "AGENTS.md"),
+            Path.Combine(raiz, "CHANGELOG.md"),
+        };
+
+        var pastaDocs = Path.Combine(raiz, "docs");
+        if (Directory.Exists(pastaDocs))
+        {
+            docs.AddRange(Directory.EnumerateFiles(pastaDocs, "*.md", SearchOption.AllDirectories)
+                .Where(p => !p.Contains($"{Path.DirectorySeparatorChar}rascunhos{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        var reLink = new Regex(@"\[[^\]]+\]\(([^)]+)\)", RegexOptions.CultureInvariant);
+        var problemas = new List<string>();
+
+        foreach (var arq in docs.Where(File.Exists))
+        {
+            var relDoc = Path.GetRelativePath(raiz, arq);
+            var conteudo = File.ReadAllText(arq);
+            if (conteudo.Contains("file:///", StringComparison.OrdinalIgnoreCase))
+            {
+                problemas.Add($"{relDoc}: contém link file:///");
+            }
+
+            var dirDoc = Path.GetDirectoryName(arq)!;
+            foreach (Match m in reLink.Matches(conteudo))
+            {
+                var href = m.Groups[1].Value.Trim();
+                if (href.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                    || href.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                    || href.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
+                    || href.StartsWith('#'))
+                {
+                    continue;
+                }
+
+                var caminhoRel = href.Split('#')[0];
+                if (string.IsNullOrWhiteSpace(caminhoRel))
+                {
+                    continue;
+                }
+
+                var destino = Path.GetFullPath(Path.Combine(dirDoc, caminhoRel));
+                if (!File.Exists(destino) && !Directory.Exists(destino))
+                {
+                    problemas.Add($"{relDoc}: link relativo quebrado -> '{href}'");
+                }
+            }
+        }
+
+        Assert.Empty(problemas);
     }
 }

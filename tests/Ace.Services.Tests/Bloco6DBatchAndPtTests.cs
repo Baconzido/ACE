@@ -114,4 +114,146 @@ public sealed class Bloco6DBatchAndPtTests
         Assert.DoesNotContain("hash_batch_pt", dl.TorrentsRemovidos);
         Assert.Equal("hash_shared", repo.ObterEpisodio("20:2")!.TorrentHash);
     }
+
+    [Fact]
+    public async Task BuscarReleasePtAsync_SeguidoDeCicloSemConfirmacao_JamaisSobrescreveArquivoTdlComSeedIngles()
+    {
+        var repo = new InMemoryRepositoryFake();
+        var indexer = new FakeIndexer();
+        var dl = new FakeDownloader();
+        var fs = new InMemoryFileSystemFake();
+
+        const string bib = @"C:\Animes\Biblioteca";
+        var pastaTemp = CaminhosPipeline.ObterPastaTempDownloads(bib, "Kaiju No 8");
+        var rawIngles = Path.Combine(pastaTemp, "[SubsPlease] Kaiju No 8 - 01 (1080p).mkv");
+        var arquivoTdl = Path.Combine(bib, "Kaiju No 8", "Kaiju No 8 - 01 [PT-BR TDL].mkv");
+
+        fs.AdicionarArquivo(rawIngles, tamanho: 600_000_000, hashConteudo: "ingles_sem_legenda", inode: "ntfs:K1:1");
+        fs.AdicionarArquivo(arquivoTdl, tamanho: 605_000_000, hashConteudo: "tdl_traduzido_pt", inode: "ntfs:K1:2");
+
+        dl.Torrents["hash_ingles_seed"] = new TorrentStatus("hash_ingles_seed", "Kaiju En", "uploading", 1.0, pastaTemp);
+        dl.Arquivos["hash_ingles_seed"] = [new(0, "[SubsPlease] Kaiju No 8 - 01 (1080p).mkv", rawIngles, 600_000_000, progress: 1.0)];
+
+        repo.SalvarObra(30, "Kaiju No 8", new SearchProfile(preferredGroups: [], resolution: "1080p", targetSubtitleLang: "pt-br"));
+        repo.SalvarEpisodio(new TrackedEpisode(
+            "30:1", 30, 1, "2025-01-01T12:00:00Z", EpisodeStatus.ProntoParaAssistir,
+            TorrentHash: "hash_ingles_seed", RawFilePath: rawIngles, ProcessedFilePath: arquivoTdl, FonteLegenda: "TDL"));
+
+        var candPt = new ReleaseCandidate(
+            "[BrSubs] Kaiju No 8 - 01 [1080p][PT-BR].mkv", "Kaiju No 8", 1, false,
+            "BrSubs", "1080p", "x264", "magnet:?xt=urn:btih:hash_pt_preview", "hash_pt_preview", "2025-01-02T12:00:00Z", HasPtSub: true);
+        indexer.PorTermo["Kaiju No 8"] = [candPt];
+
+        var srv = new SubstituicaoPtService(repo, indexer, dl, fs, bib);
+        var (preview, erro) = await srv.BuscarReleasePtAsync("30:1");
+        Assert.NotNull(preview);
+        Assert.Null(erro);
+        Assert.False(repo.ObterEpisodio("30:1")!.EmSubstituicao);
+
+        // Usuário não confirma o preview e o scheduler roda o ciclo de 60s
+        var concluidos = await srv.ProcessarSubstituicoesAtivasAsync();
+        Assert.Empty(concluidos);
+
+        var epAposCiclo = repo.ObterEpisodio("30:1")!;
+        Assert.False(epAposCiclo.EmSubstituicao);
+        Assert.Equal("TDL", epAposCiclo.FonteLegenda);
+        Assert.Equal(arquivoTdl, epAposCiclo.ProcessedFilePath);
+        Assert.True(fs.ArquivoExiste(arquivoTdl));
+        Assert.Equal("tdl_traduzido_pt", fs.CalcularSha256Arquivo(arquivoTdl));
+    }
+
+    [Fact]
+    public async Task SubstituicaoPtConfirmada_SobreviveAReinicioSemEstadoEmRamEConcluiTroca()
+    {
+        var repo = new InMemoryRepositoryFake();
+        var indexer = new FakeIndexer();
+        var dl = new FakeDownloader();
+        var fs = new InMemoryFileSystemFake();
+
+        const string bib = @"C:\Animes\Biblioteca";
+        var pastaTemp = CaminhosPipeline.ObterPastaTempDownloads(bib, "Solo Leveling");
+        var rawIngles = Path.Combine(pastaTemp, "[SubsPlease] Solo Leveling - 01 (1080p).mkv");
+        var arquivoTdl = Path.Combine(bib, "Solo Leveling", "Solo Leveling - 01 [TDL].mkv");
+        var arquivoPtNovo = Path.Combine(pastaTemp, "[PtSub] Solo Leveling - 01 [PT-BR].mkv");
+
+        fs.AdicionarArquivo(rawIngles, tamanho: 500_000_000, hashConteudo: "en_raw", inode: "ntfs:SL:1");
+        fs.AdicionarArquivo(arquivoTdl, tamanho: 505_000_000, hashConteudo: "tdl_video", inode: "ntfs:SL:2");
+        fs.AdicionarArquivo(arquivoPtNovo, tamanho: 540_000_000, hashConteudo: "pt_nativo", inode: "ntfs:SL:3");
+
+        dl.Torrents["hash_ingles_orig"] = new TorrentStatus("hash_ingles_orig", "Solo En", "uploading", 1.0, pastaTemp);
+        dl.Arquivos["hash_ingles_orig"] = [new(0, "[SubsPlease] Solo Leveling - 01 (1080p).mkv", rawIngles, 500_000_000, progress: 1.0)];
+
+        repo.SalvarObra(40, "Solo Leveling", new SearchProfile());
+        repo.SalvarEpisodio(new TrackedEpisode(
+            "40:1", 40, 1, "2025-01-01T12:00:00Z", EpisodeStatus.ProntoParaAssistir,
+            TorrentHash: "hash_ingles_orig", RawFilePath: rawIngles, ProcessedFilePath: arquivoTdl, FonteLegenda: "TDL"));
+
+        var candPt = new ReleaseCandidate(
+            "[PtSub] Solo Leveling - 01 [1080p][PT-BR].mkv", "Solo Leveling", 1, false,
+            "PtSub", "1080p", "x264", "magnet:?xt=urn:btih:hash_pt_novo", "hash_pt_novo", "2025-01-02T12:00:00Z", HasPtSub: true);
+
+        var srvAntesReinicio = new SubstituicaoPtService(repo, indexer, dl, fs, bib);
+        var iniciado = await srvAntesReinicio.IniciarSubstituicaoAsync("40:1", candPt);
+        Assert.NotNull(iniciado);
+        Assert.True(iniciado!.EmSubstituicao);
+        Assert.Equal("hash_ingles_orig", iniciado.TorrentHash);
+
+        // Nova instância simulando reinício completo do ACE (memória RAM limpa)
+        var srvAposReinicio = new SubstituicaoPtService(repo, indexer, dl, fs, bib);
+
+        // Enquanto o torrent PT ainda está em 50%, o seed inglês 100% NÃO pode disparar substituição prematura!
+        var prematuros = await srvAposReinicio.ProcessarSubstituicoesAtivasAsync();
+        Assert.Empty(prematuros);
+        Assert.True(fs.ArquivoExiste(arquivoTdl));
+
+        dl.Torrents["hash_pt_novo"] = new TorrentStatus("hash_pt_novo", "Solo PT", "uploading", 1.0, pastaTemp);
+        dl.Arquivos["hash_pt_novo"] = [new(0, "[PtSub] Solo Leveling - 01 [PT-BR].mkv", arquivoPtNovo, 540_000_000, progress: 1.0)];
+
+        var concluidos = await srvAposReinicio.ProcessarSubstituicoesAtivasAsync();
+        Assert.Single(concluidos);
+
+        var epFinal = repo.ObterEpisodio("40:1")!;
+        Assert.False(epFinal.EmSubstituicao);
+        Assert.Equal("ORIGINAL_PT", epFinal.FonteLegenda);
+        Assert.Equal("hash_pt_novo", epFinal.TorrentHash);
+        Assert.False(fs.ArquivoExiste(arquivoTdl));
+        Assert.Equal("pt_nativo", fs.CalcularSha256Arquivo(epFinal.ProcessedFilePath!));
+        Assert.Contains("hash_ingles_orig", dl.TorrentsRemovidos);
+    }
+
+    [Fact]
+    public async Task CancelarSubstituicaoAsync_AposReinicio_RemoveTorrentPtEPreservaTorrentInglesOriginal()
+    {
+        var repo = new InMemoryRepositoryFake();
+        var indexer = new FakeIndexer();
+        var dl = new FakeDownloader();
+        var fs = new InMemoryFileSystemFake();
+
+        const string bib = @"C:\Animes\Biblioteca";
+        var arquivoTdl = Path.Combine(bib, "Orb", "Orb - 01 [TDL].mkv");
+        fs.AdicionarArquivo(arquivoTdl, tamanho: 400_000_000, hashConteudo: "orb_tdl", inode: "ntfs:O1:1");
+
+        repo.SalvarObra(50, "Orb", new SearchProfile());
+        repo.SalvarEpisodio(new TrackedEpisode(
+            "50:1", 50, 1, "2025-01-01T12:00:00Z", EpisodeStatus.ProntoParaAssistir,
+            TorrentHash: "hash_orb_ingles", ProcessedFilePath: arquivoTdl, FonteLegenda: "TDL"));
+
+        var candPt = new ReleaseCandidate(
+            "[PtSub] Orb - 01 [1080p][PT-BR].mkv", "Orb", 1, false,
+            "PtSub", "1080p", "x264", "magnet:?xt=urn:btih:hash_orb_pt", "hash_orb_pt", "2025-01-02T12:00:00Z", HasPtSub: true);
+
+        var srvAntesReinicio = new SubstituicaoPtService(repo, indexer, dl, fs, bib);
+        await srvAntesReinicio.IniciarSubstituicaoAsync("50:1", candPt);
+
+        var srvAposReinicio = new SubstituicaoPtService(repo, indexer, dl, fs, bib);
+        var restaurado = await srvAposReinicio.CancelarSubstituicaoAsync("50:1");
+
+        Assert.NotNull(restaurado);
+        Assert.False(restaurado!.EmSubstituicao);
+        Assert.Equal("hash_orb_ingles", restaurado.TorrentHash);
+        Assert.Equal(arquivoTdl, restaurado.ProcessedFilePath);
+        Assert.Contains("hash_orb_pt", dl.TorrentsRemovidos);
+        Assert.DoesNotContain("hash_orb_ingles", dl.TorrentsRemovidos);
+        Assert.True(fs.ArquivoExiste(arquivoTdl));
+    }
 }

@@ -46,12 +46,14 @@ public sealed class ArmazenamentoController : IArmazenamentoControllerPort
         _notificarAtualizacao = notificarAtualizacao;
     }
 
-    public Task<ResultadoOtimizacaoBiblioteca> OtimizarHardlinksAsync(CancellationToken ct = default)
+    public async Task<ResultadoOtimizacaoBiblioteca> OtimizarHardlinksAsync(CancellationToken ct = default)
     {
-        var resultado = _coordenadorBib?.OtimizarHardlinks() ?? _otimizador.DeduplicarHardlinks();
+        var resultado = _coordenadorBib is not null
+            ? await _coordenadorBib.OtimizarHardlinksAsync(ct).ConfigureAwait(false)
+            : await Task.Run(() => _otimizador.DeduplicarHardlinks(), ct).ConfigureAwait(false);
         _log($"[INFO] {resultado.Mensagem}");
         _notificarAtualizacao();
-        return Task.FromResult(resultado);
+        return resultado;
     }
 
     public Task<DiagnosticoArmazenamentoDisco> InspecionarArmazenamentoAsync(CancellationToken ct = default) =>

@@ -1,3 +1,4 @@
+using Ace.Desktop.Infra;
 using Ace.Desktop.Modals;
 using Ace.Domain;
 using Ace.Presentation;
@@ -28,9 +29,21 @@ public sealed partial class CardEpisodioView : UserControl
 
     private MainWindowViewModel? ObterVm() => this.FindAncestorOfType<WatchlistView>()?.ViewModel;
 
-    private void AtualizarVisual()
+    public string? EpisodeIdAtual => _ep?.EpisodeId;
+
+    public void AplicarAtualizacaoInPlace(EpisodeViewDto ep)
     {
-        if (DataContext is not EpisodeViewDto ep) { return; }
+        if (!string.Equals(_ep?.EpisodeId, ep.EpisodeId, StringComparison.Ordinal))
+        {
+            _candidatoPt = null;
+            PainelPreviewPt.IsVisible = false;
+        }
+        AtualizarVisual(ep);
+    }
+
+    private void AtualizarVisual(EpisodeViewDto? dtoOverride = null)
+    {
+        if ((dtoOverride ?? DataContext as EpisodeViewDto) is not { } ep) { return; }
         _ep = ep;
         var vm = ObterVm();
         var paleta = vm?.PaletaAtual ?? ThemeTokens.ObterPaleta(null);
@@ -110,7 +123,7 @@ public sealed partial class CardEpisodioView : UserControl
         else if (_acaoPrimariaAtual == "buscar") { _ = vm.BuscarEpisodioAsync(_ep.EpisodeId); }
     }
 
-    private async void OnAlternarAssistidoClick(object? sender, RoutedEventArgs e)
+    private void OnAlternarAssistidoClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         var vm = ObterVm();
         if (vm is null || _ep is null) { return; }
@@ -120,7 +133,7 @@ public sealed partial class CardEpisodioView : UserControl
             return;
         }
         await vm.AlternarAssistidoAsync(_ep.EpisodeId, !_ep.IsWatched).ConfigureAwait(true);
-    }
+    }, ExibirErroCard);
 
     private async Task AbrirModalConclusaoAsync(MainWindowViewModel vm, EpisodeViewDto ep)
     {
@@ -131,16 +144,11 @@ public sealed partial class CardEpisodioView : UserControl
         else { modal.Show(); }
     }
 
-    private async void OnBuscarOuCancelarPtClick(object? sender, RoutedEventArgs e)
+    private void OnBuscarOuCancelarPtClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         var vm = ObterVm();
         if (vm is null || _ep is null || _buscandoPt) { return; }
-        if (_ep.EmSubstituicao)
-        {
-            await vm.AlternarSubstituicaoPtAsync(_ep).ConfigureAwait(true);
-            return;
-        }
-
+        if (_ep.EmSubstituicao) { await vm.AlternarSubstituicaoPtAsync(_ep).ConfigureAwait(true); return; }
         _buscandoPt = true;
         BtnPtInline.IsEnabled = false;
         TxtBtnPtInline.Text = "Buscando PT...";
@@ -155,11 +163,7 @@ public sealed partial class CardEpisodioView : UserControl
                 PainelPreviewPt.IsVisible = true;
                 BtnPtInline.IsVisible = false;
             }
-            else
-            {
-                TxtErroEp.Text = string.IsNullOrWhiteSpace(erro) ? "Nenhum release PT-BR encontrado no momento." : erro;
-                TxtErroEp.IsVisible = true;
-            }
+            else { ExibirErroCard(string.IsNullOrWhiteSpace(erro) ? "Nenhum release PT-BR encontrado no momento." : erro); }
         }
         finally
         {
@@ -169,9 +173,9 @@ public sealed partial class CardEpisodioView : UserControl
             TxtBtnPtInline.Text = textoPt;
             AutomationProperties.SetName(BtnPtInline, textoPt);
         }
-    }
+    }, ExibirErroCard);
 
-    private async void OnConfirmarPtClick(object? sender, RoutedEventArgs e)
+    private void OnConfirmarPtClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         var vm = ObterVm();
         if (vm is null || _ep is null || _candidatoPt is null) { return; }
@@ -182,18 +186,18 @@ public sealed partial class CardEpisodioView : UserControl
             _candidatoPt = null;
             PainelPreviewPt.IsVisible = false;
         }
-        finally
-        {
-            BtnConfirmarPt.IsEnabled = true;
-        }
-    }
+        finally { BtnConfirmarPt.IsEnabled = true; }
+    }, ExibirErroCard);
 
-    private void OnCancelarPreviewPtClick(object? sender, RoutedEventArgs e)
+    private void OnCancelarPreviewPtClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         _candidatoPt = null;
         PainelPreviewPt.IsVisible = false;
         BtnPtInline.IsVisible = _visual?.ExibirBotaoPt == true;
-    }
+        if (_ep?.EmSubstituicao == true && ObterVm() is { } vm) { await vm.AlternarSubstituicaoPtAsync(_ep).ConfigureAwait(true); }
+    }, ExibirErroCard);
+
+    private void ExibirErroCard(string msg) { TxtErroEp.Text = msg; TxtErroEp.IsVisible = true; }
 
     private void OnAbrirMaisClick(object? sender, RoutedEventArgs e)
     {
