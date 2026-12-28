@@ -13,9 +13,8 @@ Este diretório centraliza os documentos técnicos vivos de arquitetura e contra
 ### Especificações de Integração
 - [Contrato CLI Headless com TradutorLegendas26](especificacoes/contrato_cli_tradutorlegendas26.md): protocolo de flags, variáveis de ambiente UTF-8, códigos de retorno (`0` a `5`) e payload JSON trocado por processo filho com o sidecar `TdlCliSidecarAdapter`.
 
-### Planos
-- [Plano de Paridade Completa — ACE v2.0.0-rc.1](planos/implementation_plan_paridade_ace.md): plano técnico da equalização funcional e visual do **ACE** em relação ao **Omnime (`v1.9.0`)**, concluído e consolidado em [CHANGELOG.md](../CHANGELOG.md).
-- Planos concluídos das versões `v1.5.0` a `v1.9.0` foram arquivados em `_arquivados_planos_2026-12-12/` e consolidados em [CHANGELOG.md](../CHANGELOG.md).
+### Planos e Historico
+- Planos concluidos das versoes `v1.5.0` a `v1.9.0` e o plano de paridade inicial da `v2.0.0-rc.1` foram consolidados em [CHANGELOG.md](../CHANGELOG.md) e movidos para arquivo local fora da arvore versionada (`docs/rascunhos/_arquivados_planos_legados/`, ignorado pelo Git) para manter zero links quebrados para modulos Python removidos.
 
 ---
 

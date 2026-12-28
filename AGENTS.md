@@ -14,9 +14,9 @@ Este documento centraliza a memoria tecnica, decisoes arquiteturais, regras de d
   - `src/Ace.Services/`: Servicos de dominio e aplicacao (`PipelineEpisodiosService`, `CoordenadorCicloPipelineService`, `CoordenadorBatchesService`, `CoordenadorBibliotecaService`, `GerenciadorPlayerService`, `GerenciadorQBittorrentService`, `GerenciadorOnDemandService`, `LimpezaOrfaosService`, `MigradorBibliotecaService`, `OtimizadorBibliotecaService`, `ReconciliadorBatchLocalService`, `SubstituicaoPtService`, `TradutorSinopsesService`, `StorageStatsService`). Referencia apenas `Ace.Domain` e `Ace.Ports`.
   - `src/Ace.Presentation/`: 100% Zero-GUI e sem I/O (`MainWindowViewModel`, `ViewModels/`, presenters, contratos de UI, `MockAppController`, `ThemeTokens`, `ShortcutsCatalog`). Referencia apenas `Ace.Domain` e `Ace.Ports`.
   - `src/Ace.Adapters.Persistence/`: `SqliteRepository`, `SqliteSchema`, `AcePaths`, `EnvJsonConfigStore` (`.env` + `preferencias.json` sem mutar variaveis globais e mantendo fallback retrocompativel para `omnime.db` e chaves `OMNIME_*`), `LocalCoverCacheAdapter`, `SeasonCacheStore`, `SynopsisCacheStore`.
-  - `src/Ace.Adapters.Integrations/`: `AniListGraphQlAdapter`, `NyaaRssAdapter`, `QBittorrentWebUiAdapter`, `GoogleTranslateAdapter`, `GithubReleaseAdapter`.
+  - `src/Ace.Adapters.Integrations/`: `AniListGraphQlAdapter`, `NyaaRssAdapter`, `QBittorrentWebUiAdapter` (com `QBittorrentSessionClient` e `MagnetHashParser`), `GoogleTranslateAdapter`, `GithubReleaseAdapter`.
   - `src/Ace.Adapters.System/`: `TdlCliSidecarAdapter` (subprocesso CLI headless com suporte opcional a `TradutorPythonPath` para `TradutorLegendas26.py` externo), `MpcHcWindowsAdapter`, `MpchcRegistryConfigurator`, `QBittorrentProcessManager`, `QBittorrentIniManager`, `QBittorrentPbkdf2`, `DetectorFerramentas`, `WindowsNtfsFileSystemAdapter`, `WindowsSystemLauncher`, `WingetCliAdapter`, `OnedirUpdateHelper`, `AceFileLogger`.
-  - `src/Ace.Desktop/`: Composition Root em `Program.cs` (`--check`, `--mock-check`, `--mock`, `--tema`) + `RealAppController` + Views/Modals Avalonia `.axaml`, `CoverBitmapCache` (LRU 250 bitmaps, `Bitmap.DecodeToWidth`) e `TrayNotificationAdapter`.
+  - `src/Ace.Desktop/`: Composition Root em `Program.cs` (`--check`, `--mock-check`, `--mock`, `--tema`, Single-Instance `Mutex` `Local\ACE_MediaPVR_SingleInstance_Mutex`) + `RealAppController` + Views/Modals Avalonia `.axaml`, `UiAsyncGuard`, `CoverBitmapCache` (LRU 250 bitmaps, `Bitmap.DecodeToWidth`) e `TrayNotificationAdapter`.
 - **Arquitetura Sidecar (Mera Agregacao GPL / LGPLv3):**
   - Utilitarios externos (`qBittorrent`, `MPC-HC`, `TradutorLegendas26`, `MKVToolNix`) executam exclusivamente em processos separados (`bin/` ou sistema operacional).
   - Publicacao obrigatoriamente self-contained `--onedir` com `PublishSingleFile=false` e preservacao de `LICENSES/THIRD_PARTY_NOTICES.txt`.
@@ -43,17 +43,18 @@ Este documento centraliza a memoria tecnica, decisoes arquiteturais, regras de d
 - **Maquina de Estados do Episodio:**
   `AGUARDANDO_EXIBICAO` -> `NA_JANELA_DE_BUSCA` -> `BAIXANDO` -> `TRADUZINDO_LEGENDA` -> `PRONTO_PARA_ASSISTIR` -> `EM_ANDAMENTO` -> `ASSISTIDO`.
 - **Check-in de Reproducao:** progresso >= `85%` (`LIMIAR_ASSISTIDO_RATIO`) marca automaticamente o episodio como assistido (`IsWatched = true`).
-- **Carencia Pos-Exibicao (30 min) e Bloqueio de Futuros:** episodio so e liberado para busca quando `AiringAtUtc + 30 min <= agoraUtc`, com auto-cura na sincronizacao (`CatalogoWatchlistService`) e botao desabilitado como **"Aguardando Exibicao"** no card.
+- **Carencia Pos-Exibicao (30 min), Backoff Progressivo e Bloqueio de Futuros:** episodio so e liberado para busca quando `AiringAtUtc + 30 min <= agoraUtc` (`fail-closed` para timestamps ISO malformados), seguindo `PoliticaBackoffBusca` (`5 min` ate tentativa 3, `15 min` ate tentativa 7, `60 min` apos tentativa 7 ate o limite de `48h`), com auto-cura na sincronizacao (`CatalogoWatchlistService`) e botao desabilitado como **"Aguardando Exibicao"** no card.
 
 ---
 
 ## 3. Gotchas e Armadilhas Superadas (Anti-Fragilidade)
 
-1. **Concorrencia SQLite WAL e Esquema v1:** conexoes isoladas com `PRAGMA busy_timeout=30000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`, `SemaphoreSlim` nas escritas criticas e preservacao de compatibilidade com bancos `omnime.db` (`tests/Fixtures/ace_v1_9_fixture.db` validado em `SqliteRepositoryTests`).
+1. **Concorrencia SQLite WAL e Esquema v2:** conexoes isoladas com `Foreign Keys=True`, `PRAGMA busy_timeout=30000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;`, `lock (_writeLock)` nas escritas criticas, `PRAGMA user_version = 2` (colunas `substituicao_torrent_hash` e `last_attempt_at_utc`) e preservacao de compatibilidade com bancos `omnime.db` (`tests/Fixtures/ace_v1_9_fixture.db` validado em `SqliteRepositoryTests`).
 2. **File Lock de Torrents em Seed no Windows:** pos-processamento inicia apenas em `progress == 1.0` e estado em seed. Para `ORIGINAL_PT`, cria **hardlink NTFS atomico** via `WindowsNtfsFileSystemAdapter` (com fallback para copia entre volumes); para traduzidos, o `TradutorLegendas26` grava diretamente na Biblioteca.
 3. **Subprocessos Sidecar UTF-8 sem Janela:** chamadas CLI externas (`TradutorLegendas26`, `mkvmerge`, `winget`, `mpc-hc64`) usam `CreateNoWindow = true` e `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8` no ambiente filho do tradutor.
 4. **qBittorrent Zero-Config Isolado:** perfil `--profile` em `qbittorrent_profile/`, loopback `127.0.0.1:18080`, `PBKDF2-HMAC-SHA512` no `qBittorrent.ini` e senha armazenada apenas no `.env`.
 5. **Convencoes de Codificacao (`perfil_caio`):** comentarios, docstrings XML, textos de UI e documentacao em Portugues do Brasil, zero emojis em `.md`, arquivos `Presentation`/`Desktop` <= `250` linhas.
+6. **Seguranca de UI Assincrona e Instancia Unica:** handlers de eventos assincronos nas Views/Modals usam `UiAsyncGuard.FireAndForget` (sem `async void` desprotegido) e `Program.cs` protege instancia unica com `Local\ACE_MediaPVR_SingleInstance_Mutex`.
 
 ---
 

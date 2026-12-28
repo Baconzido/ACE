@@ -4,6 +4,20 @@ Todas as mudanças relevantes deste projeto são documentadas neste arquivo, seg
 
 ---
 
+## [Não lançado]
+
+### Alterado
+- **Refino Estrutural de Domínio, Portas, Serviços SRP, CI e Higiene Documental (`P2`):**
+  - Igualdade estrutural (`Equals` / `GetHashCode`) e coleções imutáveis congeladas em `MediaIdentity`, `SearchProfile`, `SeasonCatalogEntry`, `CalendarioObraAniList`, `ConfiguracaoSistema` e records de resultado; `IsWatched` monotônico em `TrackedEpisode.ComReproducao`; normalização `FaixaFim >= FaixaInicio` em `SearchProfile`; `EpisodioLiberadoParaBusca` *fail-closed* para timestamps ISO malformados.
+  - Extração de `IUiPreferencesPort`, suporte assíncrono em `IManagedQBittorrentPort`, propagação de `RecapPolicy` em `IDownloaderPort.ObterArquivoEpisodioAsync` e `ListarAliasesAgrupados()` em `IRepositoryPort` (com `ForeignKeys = true` no `SqliteConnectionStringBuilder`).
+  - Extração de `CalculadoraArmazenamentoInode` e fatiamento em arquivos parciais coesos de `PipelineEpisodiosService`, `LimpezaOrfaosService`, `CatalogoWatchlistService` e `ReconciliadorBatchLocalService`.
+  - Injeção de `TimeProvider` em `GradeSemanalViewModel` e `PresentationMappers`, ISP estrito em `ArmazenamentoViewModel` e `ConfiguracoesViewModel`, diff leve em `GradeSemanalView` e atualização in-place em `WatchlistView` / `BlocoAnimeWatchlistView` / `CardEpisodioView`.
+  - Pinagem por commit SHA das actions de CI/CD em `.github/workflows/tests.yml` e `.github/workflows/release-dotnet.yml` e validação de versão do `ISCC.exe`.
+  - Atualização de `AGENTS.md`, `docs/arquitetura/CONTEXTO.md` e `docs/especificacoes/contrato_cli_tradutorlegendas26.md` para refletir fielmente o esquema SQLite v2, `PoliticaBackoffBusca`, `QBittorrentSessionClient`, `UiAsyncGuard`, `Mutex` de instância única e `TdlCliSidecarAdapter`.
+  - Consolidação e arquivamento local dos planos concluídos (`v1.5.0`–`v1.9.0` e `implementation_plan_paridade_ace.md`, que referenciavam módulos Python removidos) em `docs/rascunhos/_arquivados_planos_legados/` (ignorado pelo Git).
+
+---
+
 ## [2.0.0] - 2026-12-25
 
 ### Adicionado
