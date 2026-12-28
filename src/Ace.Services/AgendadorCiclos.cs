@@ -4,14 +4,16 @@ namespace Ace.Services;
 public sealed class AgendadorCiclos : IAsyncDisposable, IDisposable
 {
     private readonly Func<CancellationToken, Task> _callback;
+    private readonly Action<Exception>? _aoErroCiclo;
     private readonly Lock _sync = new();
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
     private volatile bool _ativo;
 
-    public AgendadorCiclos(Func<CancellationToken, Task> callbackCiclo)
+    public AgendadorCiclos(Func<CancellationToken, Task> callbackCiclo, Action<Exception>? aoErroCiclo = null)
     {
         _callback = callbackCiclo ?? throw new ArgumentNullException(nameof(callbackCiclo));
+        _aoErroCiclo = aoErroCiclo;
     }
 
     public bool Ativo => _ativo;
@@ -121,9 +123,14 @@ public sealed class AgendadorCiclos : IAsyncDisposable, IDisposable
         {
             throw;
         }
-        catch
+        catch (OperationCanceledException)
         {
-            // Isola exceções transitórias para não interromper ciclos futuros do agendador.
+            // Ignora cancelamento transitório sem parada do agendador.
+        }
+        catch (Exception ex)
+        {
+            try { _aoErroCiclo?.Invoke(ex); }
+            catch { /* Isola falha de telemetria para não interromper ciclos futuros. */ }
         }
     }
 

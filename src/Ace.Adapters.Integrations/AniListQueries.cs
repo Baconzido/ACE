@@ -69,7 +69,8 @@ public static class AniListQueries
             return string.Empty;
         }
         var semTags = ReTagsHtml.Replace(texto, " ");
-        return ReEspacos.Replace(semTags, " ").Trim();
+        var decodificado = System.Net.WebUtility.HtmlDecode(semTags);
+        return ReEspacos.Replace(decodificado, " ").Trim();
     }
 
     public static IReadOnlyList<string> ExtrairAliases(

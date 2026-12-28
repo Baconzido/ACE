@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml;
 using System.Xml.Linq;
 using Ace.Domain;
 using Ace.Ports;
@@ -106,6 +108,8 @@ public sealed class NyaaRssAdapter : IIndexerPort, IDisposable
         return ParsearFeed(xmlTexto, limit);
     }
 
+    private const int LimiteBytesFeed = 5_000_000;
+
     public IReadOnlyList<ReleaseCandidate> ParsearFeed(string? xmlTexto, int limit)
     {
         if (string.IsNullOrWhiteSpace(xmlTexto) || limit <= 0)
@@ -116,7 +120,14 @@ public sealed class NyaaRssAdapter : IIndexerPort, IDisposable
         XDocument raiz;
         try
         {
-            raiz = XDocument.Parse(xmlTexto);
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = LimiteBytesFeed,
+            };
+            using var reader = XmlReader.Create(new StringReader(xmlTexto), settings);
+            raiz = XDocument.Load(reader);
         }
         catch
         {
@@ -171,11 +182,23 @@ public sealed class NyaaRssAdapter : IIndexerPort, IDisposable
             _maxRetries,
             _delayAsync,
             ct).ConfigureAwait(false);
-        if (resp is null)
+        if (resp is null || resp.Content.Headers.ContentLength is > LimiteBytesFeed)
         {
             return null;
         }
-        return await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        var buffer = new byte[16384];
+        int lidos;
+        while ((lidos = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            if (ms.Length + lidos > LimiteBytesFeed)
+            {
+                return null;
+            }
+            ms.Write(buffer, 0, lidos);
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     private static string TextoFilho(XElement elemento, string nomeLocal)

@@ -52,7 +52,7 @@ public sealed partial class ModalAvisoMigracao : Window
         Close(true);
     }
 
-    private async void OnMigrarAgoraClick(object? sender, RoutedEventArgs e)
+    private void OnMigrarAgoraClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         BtnMigrarAgora.IsEnabled = false;
         BtnApenasSalvar.IsEnabled = false;
@@ -78,5 +78,5 @@ public sealed partial class ModalAvisoMigracao : Window
             BtnMigrarAgora.IsEnabled = true;
             BtnApenasSalvar.IsEnabled = true;
         }
-    }
+    }, msg => TxtAvaliacaoMigracao.Text = $"Falha ao migrar: {msg}");
 }

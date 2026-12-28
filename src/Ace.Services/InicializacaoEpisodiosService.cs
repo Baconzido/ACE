@@ -108,8 +108,14 @@ public static class InicializacaoEpisodiosService
         string airingAtUtc,
         EpisodeStatus status)
     {
+        var epId = TrackedEpisode.GerarId(anilistId, numero);
+        var existente = repo.ObterEpisodio(epId);
+        if (existente is not null)
+        {
+            return existente;
+        }
         var ep = new TrackedEpisode(
-            EpisodeId: TrackedEpisode.GerarId(anilistId, numero),
+            EpisodeId: epId,
             AnilistId: anilistId,
             EpisodeNumber: numero,
             AiringAtUtc: airingAtUtc,

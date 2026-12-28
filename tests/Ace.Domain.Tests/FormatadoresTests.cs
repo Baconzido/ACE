@@ -35,6 +35,16 @@ public sealed class FormatadoresTests
     }
 
     [Theory]
+    [InlineData("data-invalida")]
+    [InlineData("2026-99-99T25:61:00Z")]
+    [InlineData("not-a-timestamp")]
+    public void EpisodioLiberadoParaBusca_ComDataIsoMalformada_RetornaFalseFailClosed(string isoCorrompido)
+    {
+        var agora = new DateTimeOffset(2026, 12, 27, 16, 0, 0, TimeSpan.Zero);
+        Assert.False(Formatadores.EpisodioLiberadoParaBusca(isoCorrompido, agora));
+    }
+
+    [Theory]
     [InlineData(512, "512 B")]
     [InlineData(1536, "1.50 KB")]
     [InlineData(1048576, "1.00 MB")]

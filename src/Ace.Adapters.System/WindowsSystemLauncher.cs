@@ -27,11 +27,30 @@ public sealed class WindowsSystemLauncher : ISystemLauncherPort
         }
     }
 
-    public bool AbrirUrl(string url)
+    /// <summary>Aceita apenas HTTPS externo ou HTTP em loopback e retorna AbsoluteUri codificada.</summary>
+    public static string? ValidarENormalizarUrl(string? url)
     {
         var limpa = (url ?? string.Empty).Trim();
-        if (!Uri.TryCreate(limpa, UriKind.Absolute, out var uri)
-            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        if (!Uri.TryCreate(limpa, UriKind.Absolute, out var uri))
+        {
+            return null;
+        }
+        if (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return uri.AbsoluteUri;
+        }
+        if (string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+            && (uri.IsLoopback || uri.DnsSafeHost is "127.0.0.1" or "localhost" or "::1"))
+        {
+            return uri.AbsoluteUri;
+        }
+        return null;
+    }
+
+    public bool AbrirUrl(string url)
+    {
+        var normalizada = ValidarENormalizarUrl(url);
+        if (normalizada is null)
         {
             return false;
         }
@@ -39,7 +58,7 @@ public sealed class WindowsSystemLauncher : ISystemLauncherPort
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = uri.ToString(),
+                FileName = normalizada,
                 UseShellExecute = true,
             });
             return true;

@@ -31,11 +31,12 @@ public static class LimpezaDownloadsHelper
                 continue;
             }
             var outroHash = (outro.TorrentHash ?? string.Empty).Trim().ToLowerInvariant();
-            if (outroHash != hashNorm)
+            var outroSubHash = (outro.SubstituicaoTorrentHash ?? string.Empty).Trim().ToLowerInvariant();
+            if (outroHash != hashNorm && !(outro.EmSubstituicao && outroSubHash == hashNorm))
             {
                 continue;
             }
-            if (EpisodioAtivoNoTemp(outro, libraryDir, tempDownloadsDir))
+            if (EpisodioAtivoNoTemp(outro, libraryDir, tempDownloadsDir) || outro.EmSubstituicao)
             {
                 return true;
             }

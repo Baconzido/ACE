@@ -23,7 +23,8 @@ public sealed record PlanoAplicacaoAtualizacao(
     string DiretorioStaging,
     string DiretorioExtraido,
     string CaminhoZip,
-    string Sha256Validado);
+    string Sha256Validado,
+    IReadOnlyList<string>? CaminhosProtegidosExtras = null);
 
 /// <summary>Contrato para verificação de versões e aplicação segura de atualizações.</summary>
 public interface IUpdaterPort

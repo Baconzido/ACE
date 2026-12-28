@@ -54,17 +54,17 @@ public sealed class OtimizadorBibliotecaService
             }
 
             verificados++;
-            var (tamBytes, status) = SubstituirPorHardlinkSeIdentico(raw, proc);
+            var (tamBytes, status) = CalculadoraArmazenamentoInode.SubstituirPorHardlinkSeIdentico(_fs, raw, proc);
             switch (status)
             {
-                case "hardlink_criado":
+                case StatusDeduplicacaoHardlink.HardlinkCriado:
                     criados++;
                     economizados += tamBytes;
                     break;
-                case "ja_hardlink":
+                case StatusDeduplicacaoHardlink.JaHardlink:
                     jaHardlinks++;
                     break;
-                case "diferente":
+                case StatusDeduplicacaoHardlink.Diferente:
                     distintos++;
                     break;
                 default:
@@ -85,38 +85,5 @@ public sealed class OtimizadorBibliotecaService
             IgnoradosDiferentes: distintos,
             Erros: erros,
             Mensagem: msg);
-    }
-
-    private (long BytesEconomizados, string Status) SubstituirPorHardlinkSeIdentico(string origemRaw, string destinoBib)
-    {
-        if (string.Equals(Path.GetFullPath(origemRaw), Path.GetFullPath(destinoBib), StringComparison.OrdinalIgnoreCase))
-        {
-            return (0, "diferente");
-        }
-        if (_fs.ArquivosCompartilhamInode(origemRaw, destinoBib))
-        {
-            return (0, "ja_hardlink");
-        }
-
-        var tamOrig = _fs.ObterTamanhoArquivo(origemRaw);
-        var tamDest = _fs.ObterTamanhoArquivo(destinoBib);
-        if (tamOrig <= 0 || tamOrig != tamDest)
-        {
-            return (0, "diferente");
-        }
-
-        var hashOrig = _fs.CalcularSha256Arquivo(origemRaw);
-        var hashDest = _fs.CalcularSha256Arquivo(destinoBib);
-        if (string.IsNullOrEmpty(hashOrig) || !string.Equals(hashOrig, hashDest, StringComparison.Ordinal))
-        {
-            return (0, "diferente");
-        }
-
-        if (_fs.CriarHardlinkOuCopiar(origemRaw, destinoBib)
-            && _fs.ArquivosCompartilhamInode(origemRaw, destinoBib))
-        {
-            return (tamOrig, "hardlink_criado");
-        }
-        return (0, "falha_hardlink");
     }
 }

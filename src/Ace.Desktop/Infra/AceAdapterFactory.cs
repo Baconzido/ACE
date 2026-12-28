@@ -8,6 +8,8 @@ namespace Ace.Desktop.Infra;
 /// <summary>Fábrica e recarregador a quente de adaptadores concretos a partir de ConfiguracaoSistema.</summary>
 public sealed class AceAdapterFactory : IAdapterFactoryPort
 {
+    public static readonly TimeSpan AtrasoPadraoDescarte = TimeSpan.FromSeconds(10);
+
     private readonly DetectorFerramentas _detector;
     private readonly string _diretorioProjeto;
 
@@ -61,26 +63,55 @@ public sealed class AceAdapterFactory : IAdapterFactoryPort
             IPostProcessorPort postProcessor,
             IPlayerPort player)
     {
-        IDownloaderPort? novoDl = null;
-        if (downloader is QBittorrentWebUiAdapter dlAntigo)
-        {
-            novoDl = CriarDownloader(cfg);
-            dlAntigo.Dispose();
-        }
-
-        IPostProcessorPort? novoPp = null;
-        if (postProcessor is TdlCliSidecarAdapter)
-        {
-            novoPp = CriarPostProcessor(cfg);
-        }
-
-        IPlayerPort? novoPlayer = null;
-        if (player is MpcHcWindowsAdapter playerAntigo)
-        {
-            novoPlayer = CriarPlayer(cfg);
-            playerAntigo.Dispose();
-        }
-
+        var novoDl = downloader is QBittorrentWebUiAdapter ? CriarDownloader(cfg) : null;
+        var novoPp = postProcessor is TdlCliSidecarAdapter ? CriarPostProcessor(cfg) : null;
+        var novoPlayer = player is MpcHcWindowsAdapter ? CriarPlayer(cfg) : null;
         return (novoDl, novoPp, novoPlayer);
+    }
+
+    public (ICoverCachePort? CoverCache, IMetadataPort? Metadata, IIndexerPort? Indexer)
+        RecarregarIntegracoesSeAlteradas(
+            ConfiguracaoSistema anterior,
+            ConfiguracaoSistema nova,
+            ICoverCachePort coverAtual,
+            IMetadataPort metadataAtual,
+            IIndexerPort indexerAtual)
+    {
+        var mudouCapas = !string.Equals(anterior.CapasDir, nova.CapasDir, StringComparison.OrdinalIgnoreCase);
+        var mudouAnilist = !string.Equals(anterior.AnilistApiUrl, nova.AnilistApiUrl, StringComparison.OrdinalIgnoreCase);
+        var mudouNyaa = !string.Equals(anterior.NyaaRssUrl, nova.NyaaRssUrl, StringComparison.OrdinalIgnoreCase);
+
+        var novoCover = mudouCapas && coverAtual is LocalCoverCacheAdapter
+            ? CriarCoverCache(nova)
+            : null;
+        var novoMeta = (mudouAnilist || novoCover is not null) && metadataAtual is AniListGraphQlAdapter
+            ? CriarMetadata(nova, novoCover ?? coverAtual)
+            : null;
+        var novoIdx = mudouNyaa && indexerAtual is NyaaRssAdapter
+            ? CriarIndexer(nova)
+            : null;
+        return (novoCover, novoMeta, novoIdx);
+    }
+
+    public static void AgendarDescarteSeguro(TimeSpan? atraso = null, params object?[] adaptadoresAntigos)
+    {
+        var descartaveis = adaptadoresAntigos.OfType<IDisposable>().Distinct().ToArray();
+        if (descartaveis.Length == 0)
+        {
+            return;
+        }
+
+        var espera = atraso ?? AtrasoPadraoDescarte;
+        _ = Task.Run(async () =>
+        {
+            try { await Task.Delay(espera).ConfigureAwait(false); }
+            catch { }
+
+            foreach (var item in descartaveis)
+            {
+                try { item.Dispose(); }
+                catch { }
+            }
+        });
     }
 }

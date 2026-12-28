@@ -43,7 +43,7 @@ Aplicativo desktop Windows central de gerenciamento de multimidia (Media PVR) qu
 - **Janela de varredura inteligente e bloqueio de episodios futuros:**
   1. **Carencia pos-exibicao (30 min):** todo episodio so e liberado para busca apos `AiringAtUtc + 30 minutos` (`Formatadores.EpisodioLiberadoParaBusca` em `Ace.Domain`), reduzindo tentativas vazias antes dos releases de *simulcast* e respeitando o calendario nos modos `Padrao`, `Faixa` e `OnDemand`.
   2. **Guarda e auto-cura:** `PipelineEpisodiosService` e `GerenciadorPlayerService` bloqueiam ou rebaixam episodios ainda nao liberados para `AGUARDANDO_EXIBICAO`, enquanto `CatalogoWatchlistService` reconcilia datas futuras na sincronizacao e os cards mantem o botao desabilitado como **"Aguardando Exibição"**.
-  3. **Backoff progressivo de busca:** primeiros 30 minutos a cada 5 min; de 30 min a 2 horas a cada 15 min; apos 2 horas a cada 60 min ate o timeout de 48 horas.
+  3. **Backoff progressivo de busca (`PoliticaBackoffBusca`):** `5 min` nas tentativas `1..3`, `15 min` nas tentativas `4..7` e `60 min` apos a tentativa `7`, ate esgotar a janela de `48 horas` apos a liberacao (`MinimoTentativasAntesDeEsgotarBusca = 12`). Para traducao local: `5 min` apos a 1a falha e `15 min` nas seguintes (maximo de `3` tentativas). Timestamps ISO corrompidos falham fechados (*fail-closed*).
 - **Otimizacao de rede (Batch RSS):** uma unica consulta ao feed RSS geral da categoria de animes no Nyaa retorna os ultimos 75 lancamentos para verificacao simultanea.
 - **Estados do episodio:** `AguardandoExibicao`, `NaJanelaDeBusca`, `Baixando`, `TraduzindoLegenda`, `ProntoParaAssistir`, `EmAndamento`, `Assistido`, `Erro`.
 
@@ -57,7 +57,7 @@ Aplicativo desktop Windows central de gerenciamento de multimidia (Media PVR) qu
 
 ### 3.4 Download, Batches Seletivos e protecao de arquivos em Seed
 
-- **WebUI API (`IDownloaderPort` / `QBittorrentWebUiAdapter`):** nenhuma biblioteca torrent embutida no processo; controle completo via HTTP WebUI.
+- **WebUI API (`IDownloaderPort` / `QBittorrentWebUiAdapter` + `QBittorrentSessionClient` + `MagnetHashParser`):** nenhuma biblioteca torrent embutida no processo; controle completo via HTTP WebUI com sessao isolada e parsing Base32/Hex de infoHash.
 - **Suporte a Pacotes de Temporada (Batches) e Prioridade Seletiva:**
   - `BatchFileResolver` mapeia cada episodio ao seu arquivo exato ignorando extras (`NCOP`, `NCED`, `OP`, `ED`, `PV`, `CM`, `OVA`, `Extras/`, `Specials/`) e recaps `.5` conforme `RecapPolicy`.
   - Nos modos `OnDemand` e `Faixa`, apenas os arquivos da janela/faixa ativa recebem prioridade `1` (`0` nos demais), avancando junto com `GerenciadorOnDemandService`.
@@ -136,10 +136,11 @@ Portas de infraestrutura complementares (`IRepositoryPort`, `IConfigStorePort`, 
 1. **Stack e Empacotamento:**
    - **C# / .NET 10 (`net10.0`)** com `TreatWarningsAsErrors=true` e **Avalonia 12.2.1** (`Ace.Desktop`).
    - Distribuicao exclusivamente `--onedir` self-contained `win-x64` (`PublishSingleFile=false`) via [packaging/publish_dotnet.ps1](../../packaging/publish_dotnet.ps1) e [packaging/ace_setup.iss](../../packaging/ace_setup.iss) (Inno Setup 6 com `PrivilegesRequired=lowest`), preservando `LICENSES/THIRD_PARTY_NOTICES.txt` e dados do usuario (`.env`, `preferencias.json`, `ace.db*`, `Biblioteca/`, `cache_capas/`, `logs/`, `bin/`, `qbittorrent_profile/`).
-2. **Retrocompatibilidade de Dados:**
+2. **Retrocompatibilidade e Esquema SQLite v2:**
    - `AcePaths` e `EnvJsonConfigStore` preservam abertura direta de `omnime.db` quando `ace.db` ainda nao existe e leem variaveis legadas `OMNIME_*` como fallback de `ACE_*`.
-   - O esquema SQLite (`PRAGMA user_version = 1`) e validado continuamente contra `tests/Fixtures/ace_v1_9_fixture.db` em `Ace.Adapters.Tests`.
-3. **Diagnostico e Modo Offline:**
+   - O `SqliteRepository` opera em modo WAL com `Foreign Keys=True`, sincronizacao de escrita via `lock (_writeLock)` e migracao incremental para `PRAGMA user_version = 2` (adicionando `substituicao_torrent_hash` e `last_attempt_at_utc`), validado continuamente contra `tests/Fixtures/ace_v1_9_fixture.db` em `Ace.Adapters.Tests`.
+3. **Resiliencia Desktop, Diagnostico e Modo Offline:**
+   - `Program.cs` garante instancia unica via `Mutex` (`Local\ACE_MediaPVR_SingleInstance_Mutex`), enquanto acoes assincronas de Views/Modals usam `UiAsyncGuard`.
    - `ACE.exe --check` e `ACE.exe --mock-check` executam diagnostico completo sem abrir janela grafica; `ACE.exe --mock` abre a interface Avalonia com `MockAppController` e dados deterministicos offline.
 4. **Qualidade e Governanca:**
    - Esteira GitHub Actions em [.github/workflows/tests.yml](../../.github/workflows/tests.yml) (build Release, suíte xUnit completa e smoke `--check` / `--mock-check`) e [.github/workflows/release-dotnet.yml](../../.github/workflows/release-dotnet.yml) para publicacao de releases `v2.*`.

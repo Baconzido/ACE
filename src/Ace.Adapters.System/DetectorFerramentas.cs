@@ -180,7 +180,12 @@ public sealed class DetectorFerramentas
         {
             if (File.Exists(local))
             {
-                return new ResultadoDeteccao(local, OrigemPortatil, ResolverPythonVenv(local));
+                var pyPath = ResolverPythonVenv(local);
+                if (EhScriptPythonSemVenv(local, pyPath))
+                {
+                    continue;
+                }
+                return new ResultadoDeteccao(local, OrigemPortatil, pyPath);
             }
         }
 
@@ -260,12 +265,19 @@ public sealed class DetectorFerramentas
                 var candidato = Path.Combine(pasta, nome);
                 if (File.Exists(candidato))
                 {
+                    if (EhScriptPythonSemVenv(candidato, ResolverPythonVenv(candidato)))
+                    {
+                        continue;
+                    }
                     return Path.GetFullPath(candidato);
                 }
             }
         }
         return string.Empty;
     }
+
+    private static bool EhScriptPythonSemVenv(string caminho, string? pythonVenv) =>
+        caminho.EndsWith(".py", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(pythonVenv);
 
     private static string ConsultarAppPaths(string nomeExe)
     {

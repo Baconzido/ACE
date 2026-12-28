@@ -27,6 +27,8 @@ public interface IRepositoryPort
 
     IReadOnlyList<string> ObterAliases(int anilistId);
 
+    IReadOnlyDictionary<int, IReadOnlyList<string>> ListarAliasesAgrupados();
+
     void SalvarEpisodio(TrackedEpisode ep);
 
     TrackedEpisode? ObterEpisodio(string episodeId);

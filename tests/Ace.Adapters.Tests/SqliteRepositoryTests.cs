@@ -1,5 +1,6 @@
 using Ace.Adapters.Persistence;
 using Ace.Domain;
+using Microsoft.Data.Sqlite;
 
 namespace Ace.Adapters.Tests;
 
@@ -15,6 +16,7 @@ public sealed class SqliteRepositoryTests : IDisposable
 
     public void Dispose()
     {
+        SqliteConnection.ClearAllPools();
         if (Directory.Exists(_tempDir))
         {
             Directory.Delete(_tempDir, recursive: true);
@@ -31,7 +33,7 @@ public sealed class SqliteRepositoryTests : IDisposable
         File.Copy(fixtureOrigem, copiaDb, overwrite: true);
 
         using var repo = new SqliteRepository(copiaDb);
-        Assert.Equal(1, repo.ObterVersaoSchema());
+        Assert.Equal(2, repo.ObterVersaoSchema());
         Assert.Equal("wal", repo.ObterJournalMode(), ignoreCase: true);
 
         var obras = repo.ListarObras();
@@ -97,5 +99,99 @@ public sealed class SqliteRepositoryTests : IDisposable
         Assert.True(repo.RemoverObra(501));
         Assert.Null(repo.ObterObra(501));
         Assert.Empty(repo.ListarEpisodios(501));
+    }
+
+    [Fact]
+    public void MigracaoV1ParaV2_PreservaDadosDaGoldenFixtureEAdicionaNovasColunas()
+    {
+        var fixtureOrigem = Path.Combine(AppContext.BaseDirectory, "ace_v1_9_fixture.db");
+        var copiaDb = Path.Combine(_tempDir, "migracao_v1_v2.db");
+        File.Copy(fixtureOrigem, copiaDb, overwrite: true);
+
+        using var repo = new SqliteRepository(copiaDb);
+        Assert.Equal(2, repo.ObterVersaoSchema());
+        Assert.Equal(3, repo.ListarObras().Count);
+        Assert.Equal(7, repo.ListarEpisodios().Count);
+
+        var colunas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var conn = new SqliteConnection($"Data Source={copiaDb}"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "PRAGMA table_info(tracked_episodes);";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                colunas.Add(reader.GetString(1));
+            }
+        }
+
+        Assert.Contains("substituicao_torrent_hash", colunas);
+        Assert.Contains("last_attempt_at_utc", colunas);
+
+        var epMigrado = repo.ObterEpisodio("101:ep02")!;
+        var epComNovosCampos = epMigrado.ComSubstituicaoPt(true, "hash_pt_v2") with
+        {
+            LastAttemptAtUtc = "2026-12-27T14:00:00Z",
+        };
+        repo.SalvarEpisodio(epComNovosCampos);
+
+        var recarregado = repo.ObterEpisodio("101:ep02")!;
+        Assert.True(recarregado.EmSubstituicao);
+        Assert.Equal("hash_pt_v2", recarregado.SubstituicaoTorrentHash);
+        Assert.Equal("2026-12-27T14:00:00Z", recarregado.LastAttemptAtUtc);
+    }
+
+    [Fact]
+    public void SalvarEpisodio_ComTorrentHashERawFilePathNulos_DeveLimparColunasNoSqlite()
+    {
+        var dbPath = Path.Combine(_tempDir, "limpeza_nulos.db");
+        using var repo = new SqliteRepository(dbPath);
+
+        repo.SalvarObra(
+            777,
+            "Dungeon Meshi",
+            new SearchProfile(customAliases: ["Delicious in Dungeon"]),
+            coverLocalPath: @"D:\Capas\777.jpg");
+
+        var ep = new TrackedEpisode(
+            TrackedEpisode.GerarId(777, 1),
+            777,
+            1.0,
+            "2024-01-04T15:00:00Z",
+            EpisodeStatus.ProntoParaAssistir,
+            TorrentHash: "hash_original_777",
+            RawFilePath: @"D:\Temp\Dungeon_01.mkv",
+            ProcessedFilePath: @"D:\Bib\Dungeon_01.mkv");
+        repo.SalvarEpisodio(ep);
+
+        repo.SalvarEpisodio(ep with
+        {
+            TorrentHash = null,
+            RawFilePath = null,
+            ProcessedFilePath = null,
+        });
+
+        var recarregado = repo.ObterEpisodio(ep.EpisodeId)!;
+        Assert.Null(recarregado.TorrentHash);
+        Assert.Null(recarregado.RawFilePath);
+        Assert.Null(recarregado.ProcessedFilePath);
+
+        repo.SalvarObra(777, "Dungeon Meshi", new SearchProfile(), coverLocalPath: null);
+        Assert.Null(repo.ObterObra(777)!.CoverLocalPath);
+    }
+
+    [Fact]
+    public void UsoAposDispose_DeveLancarObjectDisposedException()
+    {
+        var dbPath = Path.Combine(_tempDir, "disposed.db");
+        var repo = new SqliteRepository(dbPath);
+        repo.SalvarObra(10, "Obra Teste", new SearchProfile());
+        repo.Dispose();
+
+        // Dispose repetido deve ser idempotente, mas qualquer operação de acesso deve falhar.
+        repo.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => repo.ListarObras());
+        Assert.Throws<ObjectDisposedException>(() => repo.ObterVersaoSchema());
     }
 }

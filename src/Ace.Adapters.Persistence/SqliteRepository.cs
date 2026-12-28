@@ -9,6 +9,7 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
 {
     private readonly Lock _writeLock = new();
     private readonly string _connectionString;
+    private volatile bool _disposed;
 
     public string DbPath { get; }
 
@@ -21,12 +22,19 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
             Mode = SqliteOpenMode.ReadWriteCreate,
             DefaultTimeout = 30,
             Pooling = true,
+            ForeignKeys = true,
         };
         _connectionString = builder.ConnectionString;
         InitDb();
     }
 
-    private SqliteConnection OpenConnection()
+    private SqliteConnection AbrirConexao()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return AbrirConexaoSemGuarda();
+    }
+
+    private SqliteConnection AbrirConexaoSemGuarda()
     {
         var conn = new SqliteConnection(_connectionString);
         conn.Open();
@@ -46,10 +54,10 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
 
         lock (_writeLock)
         {
-            using var conn = OpenConnection();
+            using var conn = AbrirConexao();
             ExecutarPragma(conn, "PRAGMA journal_mode=WAL;");
             var versaoAtual = ObterUserVersion(conn);
-            if (versaoAtual < SqliteSchema.SchemaVersion)
+            if (versaoAtual < SqliteSchema.VersaoEsquemaAtual)
             {
                 using var tx = conn.BeginTransaction();
                 using (var cmd = conn.CreateCommand())
@@ -59,12 +67,12 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
                     cmd.ExecuteNonQuery();
                 }
 
-                GarantirColunasLegadas(conn, tx);
+                MigracaoIncrementalEpisodios(conn, tx);
 
                 using (var cmdVer = conn.CreateCommand())
                 {
                     cmdVer.Transaction = tx;
-                    cmdVer.CommandText = $"PRAGMA user_version = {SqliteSchema.SchemaVersion};";
+                    cmdVer.CommandText = $"PRAGMA user_version = {SqliteSchema.VersaoEsquemaAtual};";
                     cmdVer.ExecuteNonQuery();
                 }
                 tx.Commit();
@@ -72,7 +80,7 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
         }
     }
 
-    private static void GarantirColunasLegadas(SqliteConnection conn, SqliteTransaction tx)
+    private static void MigracaoIncrementalEpisodios(SqliteConnection conn, SqliteTransaction tx)
     {
         var colunas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using (var cmdInfo = conn.CreateCommand())
@@ -91,31 +99,38 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
             return;
         }
 
-        if (!colunas.Contains("fonte_legenda"))
+        AdicionarColunaSeAusente(conn, tx, colunas, "fonte_legenda", "TEXT DEFAULT 'PENDENTE'");
+        AdicionarColunaSeAusente(conn, tx, colunas, "em_substituicao", "INTEGER DEFAULT 0");
+        AdicionarColunaSeAusente(conn, tx, colunas, "substituicao_torrent_hash", "TEXT");
+        AdicionarColunaSeAusente(conn, tx, colunas, "last_attempt_at_utc", "TEXT");
+    }
+
+    private static void AdicionarColunaSeAusente(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        IReadOnlySet<string> existentes,
+        string nomeColuna,
+        string definicaoSql)
+    {
+        if (existentes.Contains(nomeColuna))
         {
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = "ALTER TABLE tracked_episodes ADD COLUMN fonte_legenda TEXT DEFAULT 'PENDENTE';";
-            cmd.ExecuteNonQuery();
+            return;
         }
-        if (!colunas.Contains("em_substituicao"))
-        {
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = "ALTER TABLE tracked_episodes ADD COLUMN em_substituicao INTEGER DEFAULT 0;";
-            cmd.ExecuteNonQuery();
-        }
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = $"ALTER TABLE tracked_episodes ADD COLUMN {nomeColuna} {definicaoSql};";
+        cmd.ExecuteNonQuery();
     }
 
     public int ObterVersaoSchema()
     {
-        using var conn = OpenConnection();
+        using var conn = AbrirConexao();
         return ObterUserVersion(conn);
     }
 
     public string ObterJournalMode()
     {
-        using var conn = OpenConnection();
+        using var conn = AbrirConexao();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "PRAGMA journal_mode;";
         return Convert.ToString(cmd.ExecuteScalar()) ?? string.Empty;
@@ -136,44 +151,47 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
         var profileJson = profile.ToJson();
         lock (_writeLock)
         {
-            using var conn = OpenConnection();
+            using var conn = AbrirConexao();
             using var tx = conn.BeginTransaction();
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = """
-                INSERT INTO tracked_media (
-                    anilist_id, canonical_title, title_romaji, title_english, title_native,
-                    total_episodes, studio, cover_url, cover_local_path, profile_json, updated_at
-                ) VALUES (@id, @title, @romaji, @english, @native, @total, @studio, @coverUrl, @coverPath, @profile, CURRENT_TIMESTAMP)
-                ON CONFLICT(anilist_id) DO UPDATE SET
-                    canonical_title=excluded.canonical_title,
-                    title_romaji=excluded.title_romaji,
-                    title_english=excluded.title_english,
-                    title_native=excluded.title_native,
-                    total_episodes=excluded.total_episodes,
-                    studio=excluded.studio,
-                    cover_url=excluded.cover_url,
-                    cover_local_path=coalesce(excluded.cover_local_path, tracked_media.cover_local_path),
-                    profile_json=excluded.profile_json,
-                    updated_at=CURRENT_TIMESTAMP;
-                """;
-            cmd.Parameters.AddWithValue("@id", anilistId);
-            cmd.Parameters.AddWithValue("@title", canonicalTitle);
-            cmd.Parameters.AddWithValue("@romaji", (object?)titleRomaji ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@english", (object?)titleEnglish ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@native", (object?)titleNative ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@total", (object?)totalEpisodes ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@studio", (object?)studio ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@coverUrl", (object?)coverUrl ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@coverPath", (object?)coverLocalPath ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@profile", profileJson);
-            cmd.ExecuteNonQuery();
-            tx.Commit();
-        }
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO tracked_media (
+                        anilist_id, canonical_title, title_romaji, title_english, title_native,
+                        total_episodes, studio, cover_url, cover_local_path, profile_json, updated_at
+                    ) VALUES (@id, @title, @romaji, @english, @native, @total, @studio, @coverUrl, @coverPath, @profile, CURRENT_TIMESTAMP)
+                    ON CONFLICT(anilist_id) DO UPDATE SET
+                        canonical_title=excluded.canonical_title,
+                        title_romaji=excluded.title_romaji,
+                        title_english=excluded.title_english,
+                        title_native=excluded.title_native,
+                        total_episodes=excluded.total_episodes,
+                        studio=excluded.studio,
+                        cover_url=excluded.cover_url,
+                        cover_local_path=excluded.cover_local_path,
+                        profile_json=excluded.profile_json,
+                        updated_at=CURRENT_TIMESTAMP;
+                    """;
+                cmd.Parameters.AddWithValue("@id", anilistId);
+                cmd.Parameters.AddWithValue("@title", canonicalTitle);
+                cmd.Parameters.AddWithValue("@romaji", (object?)titleRomaji ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@english", (object?)titleEnglish ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@native", (object?)titleNative ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@total", (object?)totalEpisodes ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@studio", (object?)studio ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@coverUrl", (object?)coverUrl ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@coverPath", (object?)coverLocalPath ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@profile", profileJson);
+                cmd.ExecuteNonQuery();
+            }
 
-        if (profile.CustomAliases.Count > 0)
-        {
-            AdicionarAliases(anilistId, profile.CustomAliases);
+            if (profile.CustomAliases.Count > 0)
+            {
+                InserirAliasesEmTransacao(conn, tx, anilistId, profile.CustomAliases);
+            }
+
+            tx.Commit();
         }
     }
 
@@ -181,7 +199,7 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
     {
         lock (_writeLock)
         {
-            using var conn = OpenConnection();
+            using var conn = AbrirConexao();
             using var tx = conn.BeginTransaction();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -195,7 +213,7 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
 
     public TrackedMedia? ObterObra(int anilistId)
     {
-        using var conn = OpenConnection();
+        using var conn = AbrirConexao();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT * FROM tracked_media WHERE anilist_id = @id;";
         cmd.Parameters.AddWithValue("@id", anilistId);
@@ -206,7 +224,7 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
     public IReadOnlyList<TrackedMedia> ListarObras()
     {
         var lista = new List<TrackedMedia>();
-        using var conn = OpenConnection();
+        using var conn = AbrirConexao();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT * FROM tracked_media ORDER BY canonical_title ASC;";
         using var reader = cmd.ExecuteReader();
@@ -219,11 +237,8 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
 
     public void AdicionarAliases(int anilistId, IEnumerable<string> aliases)
     {
-        var limpos = aliases
-            .Where(a => !string.IsNullOrWhiteSpace(a))
-            .Select(a => a.Trim())
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var limpos = NormalizarAliases(aliases);
         if (limpos.Count == 0)
         {
             return;
@@ -231,27 +246,48 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
 
         lock (_writeLock)
         {
-            using var conn = OpenConnection();
+            using var conn = AbrirConexao();
             using var tx = conn.BeginTransaction();
-            using var cmd = conn.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText = "INSERT OR IGNORE INTO media_aliases (anilist_id, alias) VALUES (@id, @alias);";
-            var pId = cmd.Parameters.Add("@id", SqliteType.Integer);
-            var pAlias = cmd.Parameters.Add("@alias", SqliteType.Text);
-            pId.Value = anilistId;
-            foreach (var alias in limpos)
-            {
-                pAlias.Value = alias;
-                cmd.ExecuteNonQuery();
-            }
+            InserirAliasesEmTransacao(conn, tx, anilistId, limpos);
             tx.Commit();
+        }
+    }
+
+    private static List<string> NormalizarAliases(IEnumerable<string> aliases) =>
+        aliases
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Select(a => a.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+    private static void InserirAliasesEmTransacao(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        int anilistId,
+        IEnumerable<string> aliases)
+    {
+        var limpos = NormalizarAliases(aliases);
+        if (limpos.Count == 0)
+        {
+            return;
+        }
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "INSERT OR IGNORE INTO media_aliases (anilist_id, alias) VALUES (@id, @alias);";
+        var pId = cmd.Parameters.Add("@id", SqliteType.Integer);
+        var pAlias = cmd.Parameters.Add("@alias", SqliteType.Text);
+        pId.Value = anilistId;
+        foreach (var alias in limpos)
+        {
+            pAlias.Value = alias;
+            cmd.ExecuteNonQuery();
         }
     }
 
     public IReadOnlyList<string> ObterAliases(int anilistId)
     {
         var lista = new List<string>();
-        using var conn = OpenConnection();
+        using var conn = AbrirConexao();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT alias FROM media_aliases WHERE anilist_id = @id;";
         cmd.Parameters.AddWithValue("@id", anilistId);
@@ -263,11 +299,32 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
         return lista;
     }
 
+    public IReadOnlyDictionary<int, IReadOnlyList<string>> ListarAliasesAgrupados()
+    {
+        var agrupados = new Dictionary<int, List<string>>();
+        using var conn = AbrirConexao();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT anilist_id, alias FROM media_aliases ORDER BY anilist_id ASC;";
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var anilistId = reader.GetInt32(0);
+            var alias = reader.GetString(1);
+            if (!agrupados.TryGetValue(anilistId, out var lista))
+            {
+                lista = [];
+                agrupados[anilistId] = lista;
+            }
+            lista.Add(alias);
+        }
+        return agrupados.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)kv.Value.AsReadOnly());
+    }
+
     public void SalvarEpisodio(TrackedEpisode ep)
     {
         lock (_writeLock)
         {
-            using var conn = OpenConnection();
+            using var conn = AbrirConexao();
             using var tx = conn.BeginTransaction();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -276,19 +333,21 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
                     episode_id, anilist_id, episode_number, airing_at_utc, status,
                     torrent_hash, raw_file_path, processed_file_path, retry_count,
                     playback_position_ms, duration_ms, is_watched, last_watched_at_utc,
-                    error_message, fonte_legenda, em_substituicao, updated_at
+                    error_message, fonte_legenda, em_substituicao, substituicao_torrent_hash,
+                    last_attempt_at_utc, updated_at
                 ) VALUES (
                     @epId, @anilistId, @epNum, @airing, @status,
                     @hash, @rawPath, @procPath, @retry,
                     @pos, @dur, @watched, @lastWatched,
-                    @err, @fonte, @emSub, CURRENT_TIMESTAMP
+                    @err, @fonte, @emSub, @subHash,
+                    @lastAttempt, CURRENT_TIMESTAMP
                 )
                 ON CONFLICT(episode_id) DO UPDATE SET
                     airing_at_utc=excluded.airing_at_utc,
                     status=excluded.status,
-                    torrent_hash=coalesce(excluded.torrent_hash, tracked_episodes.torrent_hash),
-                    raw_file_path=coalesce(excluded.raw_file_path, tracked_episodes.raw_file_path),
-                    processed_file_path=coalesce(excluded.processed_file_path, tracked_episodes.processed_file_path),
+                    torrent_hash=excluded.torrent_hash,
+                    raw_file_path=excluded.raw_file_path,
+                    processed_file_path=excluded.processed_file_path,
                     retry_count=excluded.retry_count,
                     playback_position_ms=excluded.playback_position_ms,
                     duration_ms=excluded.duration_ms,
@@ -297,6 +356,8 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
                     error_message=excluded.error_message,
                     fonte_legenda=excluded.fonte_legenda,
                     em_substituicao=excluded.em_substituicao,
+                    substituicao_torrent_hash=excluded.substituicao_torrent_hash,
+                    last_attempt_at_utc=excluded.last_attempt_at_utc,
                     updated_at=CURRENT_TIMESTAMP;
                 """;
             cmd.Parameters.AddWithValue("@epId", ep.EpisodeId);
@@ -315,6 +376,8 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
             cmd.Parameters.AddWithValue("@err", (object?)ep.ErrorMessage ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@fonte", ep.FonteLegenda);
             cmd.Parameters.AddWithValue("@emSub", ep.EmSubstituicao ? 1 : 0);
+            cmd.Parameters.AddWithValue("@subHash", (object?)ep.SubstituicaoTorrentHash ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@lastAttempt", (object?)ep.LastAttemptAtUtc ?? DBNull.Value);
             cmd.ExecuteNonQuery();
             tx.Commit();
         }
@@ -322,7 +385,7 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
 
     public TrackedEpisode? ObterEpisodio(string episodeId)
     {
-        using var conn = OpenConnection();
+        using var conn = AbrirConexao();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT * FROM tracked_episodes WHERE episode_id = @id;";
         cmd.Parameters.AddWithValue("@id", episodeId);
@@ -332,7 +395,7 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
 
     public TrackedEpisode? ObterEpisodioPorNumero(int anilistId, double episodeNumber)
     {
-        using var conn = OpenConnection();
+        using var conn = AbrirConexao();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT * FROM tracked_episodes
@@ -347,7 +410,7 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
     public IReadOnlyList<TrackedEpisode> ListarEpisodios(int? anilistId = null, EpisodeStatus? status = null)
     {
         var lista = new List<TrackedEpisode>();
-        using var conn = OpenConnection();
+        using var conn = AbrirConexao();
         using var cmd = conn.CreateCommand();
         var sql = "SELECT * FROM tracked_episodes WHERE 1=1";
         if (anilistId.HasValue)
@@ -374,7 +437,7 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
     public IReadOnlyDictionary<int, IReadOnlyList<TrackedEpisode>> ListarEpisodiosAgrupados()
     {
         var agrupados = new Dictionary<int, List<TrackedEpisode>>();
-        using var conn = OpenConnection();
+        using var conn = AbrirConexao();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "SELECT * FROM tracked_episodes ORDER BY anilist_id ASC, episode_number ASC;";
         using var reader = cmd.ExecuteReader();
@@ -399,7 +462,7 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
 
         lock (_writeLock)
         {
-            using var conn = OpenConnection();
+            using var conn = AbrirConexao();
             using var tx = conn.BeginTransaction();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -427,7 +490,7 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
     {
         lock (_writeLock)
         {
-            using var conn = OpenConnection();
+            using var conn = AbrirConexao();
             using var tx = conn.BeginTransaction();
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
@@ -443,24 +506,46 @@ public sealed class SqliteRepository : IRepositoryPort, IDisposable
 
     public void CheckpointWal()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         lock (_writeLock)
         {
-            try
-            {
-                using var conn = OpenConnection();
-                ExecutarPragma(conn, "PRAGMA wal_checkpoint(TRUNCATE);");
-                SqliteConnection.ClearPool(conn);
-            }
-            catch
-            {
-                // Ignora falhas transitórias durante checkpoint de encerramento.
-            }
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ExecutarCheckpointWalSemLancar();
+        }
+    }
+
+    private void ExecutarCheckpointWalSemLancar()
+    {
+        try
+        {
+            using var conn = AbrirConexaoSemGuarda();
+            ExecutarPragma(conn, "PRAGMA wal_checkpoint(TRUNCATE);");
+            SqliteConnection.ClearPool(conn);
+        }
+        catch
+        {
+            // Ignora falhas transitórias durante checkpoint de encerramento.
         }
     }
 
     public void Encerrar() => CheckpointWal();
 
-    public void Dispose() => Encerrar();
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        lock (_writeLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            ExecutarCheckpointWalSemLancar();
+            _disposed = true;
+        }
+    }
 
     private static void ExecutarPragma(SqliteConnection conn, string sql)
     {

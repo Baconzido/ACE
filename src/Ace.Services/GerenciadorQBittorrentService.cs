@@ -174,13 +174,12 @@ public sealed class GerenciadorQBittorrentService
             downloaderSonda = _obterDownloaderAtual();
         }
 
-        var (ok, msg) = await Task.Run(
-            () => _managedQb.GarantirEmExecucao(
-                exe,
-                perfilDir,
-                prep.Url,
-                () => downloaderSonda.EstaOnlineAsync(CancellationToken.None).GetAwaiter().GetResult(),
-                forcar),
+        var (ok, msg) = await _managedQb.GarantirEmExecucaoAsync(
+            exe,
+            perfilDir,
+            prep.Url,
+            token => downloaderSonda.EstaOnlineAsync(token),
+            forcar,
             ct).ConfigureAwait(false);
 
         _log?.Invoke(ok ? $"[INFO] {msg}" : $"[AVISO] {msg}");
@@ -213,5 +212,35 @@ public sealed class GerenciadorQBittorrentService
                 return false;
             }
         });
+    }
+
+    public Task<bool> EncerrarSeGerenciadoAsync(
+        ConfiguracaoSistema? configOverride = null,
+        IDownloaderDiagnosticsPort? diagnostics = null,
+        CancellationToken ct = default)
+    {
+        var cfg = configOverride ?? _configStore.Carregar();
+        if (cfg.QbModo != ModoQBittorrent.Gerenciado || !cfg.QbEncerrarAoSair)
+        {
+            return Task.FromResult(false);
+        }
+
+        return _managedQb.EncerrarSeGerenciadoAsync(
+            async token =>
+            {
+                if (diagnostics is null)
+                {
+                    return false;
+                }
+                try
+                {
+                    return await diagnostics.EncerrarAplicacaoAsync(token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    return false;
+                }
+            },
+            ct);
     }
 }

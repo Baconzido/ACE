@@ -53,7 +53,7 @@ internal sealed class FakeMetadataDesktop : IMetadataPort
     public void Fechar() { }
 }
 
-internal sealed class FakeDownloaderDesktop : IDownloaderPort
+internal sealed class FakeDownloaderDesktop : IDownloaderPort, IDownloaderDiagnosticsPort
 {
     public bool Online { get; set; } = true;
     public Dictionary<string, TorrentStatus> Torrents { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -66,13 +66,15 @@ internal sealed class FakeDownloaderDesktop : IDownloaderPort
     public Task<IReadOnlyList<TorrentFileEntry>> ListarArquivosTorrentAsync(string torrentHash, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<TorrentFileEntry>>([]);
     public Task<bool> DefinirPrioridadeArquivosAsync(string torrentHash, IEnumerable<int> fileIds, int priority, CancellationToken ct = default) => Task.FromResult(true);
     public Task<string?> ObterArquivoPrincipalAsync(string torrentHash, CancellationToken ct = default) => Task.FromResult<string?>(null);
-    public Task<string?> ObterArquivoEpisodioAsync(string torrentHash, double episodeNumber, int? seasonNumber = null, CancellationToken ct = default) => Task.FromResult<string?>(null);
+    public Task<string?> ObterArquivoEpisodioAsync(string torrentHash, double episodeNumber, int? seasonNumber = null, CancellationToken ct = default, RecapPolicy recapPolicy = RecapPolicy.Ignorar) => Task.FromResult<string?>(null);
     public Task<bool> EstaConcluidoParaProcessamentoAsync(string torrentHash, double? episodeNumber = null, CancellationToken ct = default) => Task.FromResult(false);
     public Task<bool> MoverTorrentAsync(string torrentHash, string novoSavePath, CancellationToken ct = default) => Task.FromResult(true);
     public Task<bool> RemoverTorrentAsync(string torrentHash, bool apagarDados = false, CancellationToken ct = default) => Task.FromResult(Torrents.Remove(torrentHash));
     public Task<DiagnosticoConexaoDownloader> DiagnosticarConexaoAsync(CancellationToken ct = default)
         => Task.FromResult(new DiagnosticoConexaoDownloader(Online, Online ? StatusConexaoDownloader.Conectado : StatusConexaoDownloader.OfflineRecusado, Online ? "OK" : "Offline", "v5.0", "http://127.0.0.1:18080"));
     public Task<bool> EncerrarAplicacaoAsync(CancellationToken ct = default) => Task.FromResult(true);
+    public Task<IReadOnlyList<TorrentStatus>> ListarTodosTorrentsAsync(CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<TorrentStatus>>(Torrents.Values.ToList());
 }
 
 internal sealed class FakeIndexerDesktop : IIndexerPort

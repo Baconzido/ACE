@@ -51,10 +51,59 @@ public static class SemVerHelper
             return remTuple.CompareTo(atuTuple) > 0;
         }
 
-        // Release estável (ex.: 2.0.0) supera pré-release da mesma base (ex.: 2.0.0-rc.1).
-        var remEhPre = (remota ?? string.Empty).Contains('-');
-        var atuEhPre = (atual ?? string.Empty).Contains('-');
-        return atuEhPre && !remEhPre;
+        // SemVer 2.0: release estável supera pré-release; entre pré-releases compara identificadores.
+        var remPre = ExtrairPreRelease(remota);
+        var atuPre = ExtrairPreRelease(atual);
+        if (string.IsNullOrEmpty(remPre) && string.IsNullOrEmpty(atuPre))
+        {
+            return false;
+        }
+        if (string.IsNullOrEmpty(remPre))
+        {
+            return true;
+        }
+        if (string.IsNullOrEmpty(atuPre))
+        {
+            return false;
+        }
+        return CompararPreRelease(remPre, atuPre) > 0;
+    }
+
+    private static string ExtrairPreRelease(string? versao)
+    {
+        var texto = (versao ?? string.Empty).Trim();
+        var semBuild = texto.Split('+', 2)[0];
+        var idxHifen = semBuild.IndexOf('-');
+        return idxHifen >= 0 && idxHifen + 1 < semBuild.Length ? semBuild[(idxHifen + 1)..] : string.Empty;
+    }
+
+    private static int CompararPreRelease(string a, string b)
+    {
+        var partesA = a.Split('.');
+        var partesB = b.Split('.');
+        var min = Math.Min(partesA.Length, partesB.Length);
+        for (var i = 0; i < min; i++)
+        {
+            var idA = partesA[i];
+            var idB = partesB[i];
+            if (string.Equals(idA, idB, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            var numA = ulong.TryParse(idA, global::System.Globalization.NumberStyles.None, global::System.Globalization.CultureInfo.InvariantCulture, out var valA);
+            var numB = ulong.TryParse(idB, global::System.Globalization.NumberStyles.None, global::System.Globalization.CultureInfo.InvariantCulture, out var valB);
+            if (numA && numB)
+            {
+                return valA.CompareTo(valB);
+            }
+            if (numA != numB)
+            {
+                // Identificadores numéricos têm precedência menor que alfanuméricos no SemVer 2.0.
+                return numA ? -1 : 1;
+            }
+            return string.CompareOrdinal(idA, idB);
+        }
+        return partesA.Length.CompareTo(partesB.Length);
     }
 
     public static Dictionary<string, string> LerManifestoTradutor(string pastaTradutor)

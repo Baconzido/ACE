@@ -47,6 +47,7 @@ public static class EpisodeCardPresenter
         var (mostrarBarra, indet, progPct, progTxt, progCor) = CalcularProgresso(ep, paleta);
         var (primTexto, primHab, primAcao) = CalcularAcaoPrimaria(ep, reproduzivel, emPipeline);
         var (mostrarFonte, fonteTexto) = FormatarFonteLegenda(ep.FonteLegenda);
+        var bloqueadoFuturo = !ep.LiberadoParaBusca && !ep.ShowDevMetadata;
 
         return new EpisodeCardVisualVm(
             ep.EpisodeId,
@@ -71,7 +72,7 @@ public static class EpisodeCardPresenter
             temArquivoLocal,
             !ep.IsWatched && (temArquivoLocal || ep.Status is EpisodeUiStatus.Pronto or EpisodeUiStatus.EmAndamento),
             ep.PodeForcarTraducao,
-            !emPipeline && !ep.EmSubstituicao,
+            !emPipeline && !ep.EmSubstituicao && !bloqueadoFuturo,
             ep.ExibirResetarErro,
             ep.ExibirBotaoSubstituicaoPt,
             ep.EmSubstituicao ? "Cancelar PT-BR" : "Buscar PT-BR",

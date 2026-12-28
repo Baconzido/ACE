@@ -32,7 +32,7 @@ public sealed class AniListAndNyaaAdapterTests : IDisposable
             {
                 return new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new ByteArrayContent([1, 2, 3, 4]),
+                    Content = new ByteArrayContent([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]),
                 };
             }
 
@@ -41,7 +41,7 @@ public sealed class AniListAndNyaaAdapterTests : IDisposable
             var payload = page2
                 ? """
                   {"data":{"Page":{"pageInfo":{"hasNextPage":false},"media":[
-                    {"id":202,"idMal":2002,"episodes":24,"status":"FINISHED","synonyms":["Delicious in Dungeon"],"description":"<b>Cooking</b> adventure.","title":{"romaji":"Dungeon Meshi","english":"Delicious in Dungeon","native":"ダンジョン飯"},"coverImage":{"large":"https://img.invalid/cover.jpg"},"studios":{"nodes":[{"name":"Trigger"}]},"nextAiringEpisode":null,"airingSchedule":{"nodes":[{"episode":1,"airingAt":1704375000}]}}
+                    {"id":202,"idMal":2002,"episodes":24,"status":"FINISHED","synonyms":["Delicious in Dungeon"],"description":"<b>Cooking</b> &amp; &quot;adventure&quot;.","title":{"romaji":"Dungeon Meshi","english":"Delicious in Dungeon","native":"ダンジョン飯"},"coverImage":{"large":"https://img.invalid/cover.jpg"},"studios":{"nodes":[{"name":"Trigger"}]},"nextAiringEpisode":null,"airingSchedule":{"nodes":[{"episode":1,"airingAt":1704375000}]}}
                   ]}}}
                   """
                 : """
@@ -63,6 +63,7 @@ public sealed class AniListAndNyaaAdapterTests : IDisposable
         Assert.Equal(2, itens.Count);
         Assert.Equal("Sousou no Frieren", itens[0].CanonicalTitle);
         Assert.Equal("An elf mage.", itens[0].SynopsisShort);
+        Assert.Equal("Cooking & \"adventure\".", itens[1].SynopsisShort);
         Assert.Equal("Madhouse", itens[0].Studio);
         Assert.Contains("Frieren S1", itens[0].Aliases);
 
@@ -161,5 +162,94 @@ public sealed class AniListAndNyaaAdapterTests : IDisposable
         Assert.Equal(15, cal.NextEpisodeNumber);
         Assert.True(cal.AiringSchedule.ContainsKey(1));
         Assert.True(cal.AiringSchedule.ContainsKey(15));
+    }
+
+    [Fact]
+    public async Task HttpRetryHelper_RespeitaHeaderRetryAfterEm429()
+    {
+        var atrasos = new List<TimeSpan>();
+        var handler = new StubHttpMessageHandler((_, idx) =>
+        {
+            if (idx == 1)
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                r.Headers.RetryAfter = new global::System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(1));
+                return r;
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<rss version=\"2.0\"><channel/></rss>", Encoding.UTF8, "application/xml") };
+        });
+
+        using var http = new HttpClient(handler);
+        using var nyaa = new NyaaRssAdapter(
+            httpClient: http,
+            maxRetries: 2,
+            delayAsync: (ts, _) => { atrasos.Add(ts); return Task.CompletedTask; });
+
+        _ = await nyaa.ObterUltimosLancamentosAsync();
+
+        Assert.Single(atrasos);
+        Assert.True(atrasos[0] >= TimeSpan.FromSeconds(1) && atrasos[0] <= TimeSpan.FromSeconds(30), $"Retry-After inesperado: {atrasos[0]}");
+    }
+
+    [Fact]
+    public async Task BaixarCapaAsync_RejeitaHttpInseguroEPayloadHtml200Ok()
+    {
+        var handler = new StubHttpMessageHandler((_, _) =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("<html><body>Erro CDN</body></html>", Encoding.UTF8, "text/html"),
+            });
+
+        using var http = new HttpClient(handler);
+        var coverCache = new LocalCoverCacheAdapter(Path.Combine(_tempDir, "capas_sec"));
+        using var adapter = new AniListGraphQlAdapter(coverCache, httpClient: http, delayAsync: (_, _) => Task.CompletedTask);
+
+        Assert.Null(await adapter.BaixarCapaAsync(777, "http://img.invalid/cover.jpg"));
+        Assert.Empty(handler.Requests);
+
+        Assert.Null(await adapter.BaixarCapaAsync(778, "https://img.invalid/cover.jpg"));
+        Assert.Null(coverCache.ObterCaminhoCapa(778));
+    }
+
+    [Fact]
+    public async Task BuscarTemporadaAsync_FalhaNaPaginaIntermediaria_PropagaErroSemRetornarTruncado()
+    {
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            var body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (body.Contains("\"page\":2"))
+            {
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            }
+            const string payload = """
+                {"data":{"Page":{"pageInfo":{"hasNextPage":true},"media":[
+                  {"id":101,"idMal":1001,"episodes":12,"status":"RELEASING","synonyms":[],"description":"ok","title":{"romaji":"Anime 1"},"coverImage":{"large":"https://img.invalid/c.jpg"},"studios":{"nodes":[]},"nextAiringEpisode":null,"airingSchedule":{"nodes":[]}}
+                ]}}}
+                """;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json"),
+            };
+        });
+
+        using var http = new HttpClient(handler);
+        var coverCache = new LocalCoverCacheAdapter(Path.Combine(_tempDir, "capas_trunc"));
+        using var adapter = new AniListGraphQlAdapter(coverCache, httpClient: http, maxRetries: 1, delayAsync: (_, _) => Task.CompletedTask);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => adapter.BuscarTemporadaAsync("WINTER", 2024));
+    }
+
+    [Fact]
+    public void NyaaRssAdapter_RejeitaXmlComDoctypeDtd()
+    {
+        const string xmlMalicioso = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE rss [<!ENTITY xxe "EXPLODED">]>
+            <rss version="2.0"><channel><item><title>[SubsPlease] &xxe; - 01 (1080p)</title></item></channel></rss>
+            """;
+
+        using var nyaa = new NyaaRssAdapter();
+        var itens = nyaa.ParsearFeed(xmlMalicioso, 10);
+        Assert.Empty(itens);
     }
 }

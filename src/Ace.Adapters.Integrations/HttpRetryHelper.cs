@@ -32,12 +32,15 @@ internal static class HttpRetryHelper
 
                 if (resp.StatusCode == HttpStatusCode.TooManyRequests || status >= 500)
                 {
+                    var atraso = resp.StatusCode == HttpStatusCode.TooManyRequests
+                        ? ObterAtrasoRetryAfter(resp, i)
+                        : TimeSpan.FromMilliseconds(500 * Math.Pow(2, i));
                     resp.Dispose();
                     if (i + 1 >= tentativas)
                     {
                         return null;
                     }
-                    await delay(TimeSpan.FromMilliseconds(500 * Math.Pow(2, i)), ct).ConfigureAwait(false);
+                    await delay(atraso, ct).ConfigureAwait(false);
                     continue;
                 }
 
@@ -63,5 +66,23 @@ internal static class HttpRetryHelper
             }
         }
         return null;
+    }
+
+    private static TimeSpan ObterAtrasoRetryAfter(HttpResponseMessage resp, int tentativa)
+    {
+        var teto = TimeSpan.FromSeconds(30);
+        if (resp.Headers.RetryAfter?.Delta is { } delta && delta > TimeSpan.Zero)
+        {
+            return delta > teto ? teto : delta;
+        }
+        if (resp.Headers.RetryAfter?.Date is { } date)
+        {
+            var diff = date - DateTimeOffset.UtcNow;
+            if (diff > TimeSpan.Zero)
+            {
+                return diff > teto ? teto : diff;
+            }
+        }
+        return TimeSpan.FromMilliseconds(500 * Math.Pow(2, tentativa));
     }
 }

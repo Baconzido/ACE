@@ -87,6 +87,17 @@ public sealed partial class ModalPerfilAnime : Window
         var recap = ProfileOptions.PoliticasRecap[Math.Clamp(ComboRecap.SelectedIndex, 0, ProfileOptions.PoliticasRecap.Count - 1)].Valor;
         var prefBatch = ProfileOptions.OpcoesPreferirBatch[Math.Clamp(ComboPreferirBatch.SelectedIndex, 0, ProfileOptions.OpcoesPreferirBatch.Count - 1)].Valor;
 
+        var faixaInicio = ProfileOptions.ParseInteiroOpcional(TxtFaixaInicio.Text, 1) ?? 1;
+        var faixaFim = ProfileOptions.ParseInteiroOpcional(TxtFaixaFim.Text, 1);
+        var erroFaixa = ValidarFaixa(modo, faixaInicio, faixaFim);
+        if (erroFaixa is not null)
+        {
+            TxtErroPerfil.Text = erroFaixa;
+            TxtErroPerfil.IsVisible = true;
+            return;
+        }
+        TxtErroPerfil.IsVisible = false;
+
         var novo = new SearchProfile(
             preferredGroups: ProfileOptions.ParseListaCsv(TxtGruposCsv.Text),
             resolution: ComboResolucao.SelectedItem as string ?? "1080p",
@@ -98,13 +109,18 @@ public sealed partial class ModalPerfilAnime : Window
             startFromEpisode: ProfileOptions.ParseInteiroOpcional(TxtEpisodioInicial.Text, 1) ?? 1,
             modoDownload: modo,
             onDemandJanela: ProfileOptions.ParseInteiroOpcional(TxtJanelaOnDemand.Text, 1) ?? 3,
-            faixaInicio: ProfileOptions.ParseInteiroOpcional(TxtFaixaInicio.Text, 1) ?? 1,
-            faixaFim: ProfileOptions.ParseInteiroOpcional(TxtFaixaFim.Text, 1),
+            faixaInicio: faixaInicio,
+            faixaFim: faixaFim,
             preferirBatch: prefBatch);
 
         _vm.SalvarPerfilAnime(_anime.AnilistId, novo);
         Close();
     }
+
+    public static string? ValidarFaixa(ModoDownload modo, int faixaInicio, int? faixaFim)
+        => modo == ModoDownload.Faixa && faixaFim.HasValue && faixaFim.Value < faixaInicio
+            ? "Na faixa customizada, o episódio final não pode ser menor que o inicial."
+            : null;
 
     private void OnCancelarClick(object? sender, RoutedEventArgs e) => Close();
 }

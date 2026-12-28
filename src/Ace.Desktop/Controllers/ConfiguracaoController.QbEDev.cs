@@ -1,3 +1,4 @@
+using Ace.Desktop.Infra;
 using Ace.Domain;
 using Ace.Ports;
 using Ace.Presentation;
@@ -63,10 +64,16 @@ public sealed partial class ConfiguracaoController
 
     public IDownloaderPort AplicarDownloaderRecarregado(ConfiguracaoSistema novaConfig)
     {
+        var cfgAnt = ConfigAtual;
+        var dlAntigo = DownloaderAtivo;
         ConfigAtual = _configStore.Carregar();
-        var (dl, _, _) = _factory.RecarregarSeConcreto(novaConfig, DownloaderAtivo, PostProcessorAtivo, PlayerAtivo);
+        var (dl, _, _) = _factory.RecarregarSeConcreto(novaConfig, dlAntigo, PostProcessorAtivo, PlayerAtivo);
         if (dl is null) { return DownloaderAtivo; }
-        AplicarAdaptadoresRecarregados(novaConfig, dl, null, null);
+        AplicarAdaptadoresRecarregados(cfgAnt, novaConfig, dl, null, null);
+        if (!ReferenceEquals(dl, dlAntigo))
+        {
+            AceAdapterFactory.AgendarDescarteSeguro(null, dlAntigo);
+        }
         return dl;
     }
 
@@ -76,11 +83,17 @@ public sealed partial class ConfiguracaoController
         {
             return (false, "Serviço gerenciado do qBittorrent indisponível.");
         }
+        var cfgAnt = ConfigAtual;
         var (ok, _, msg) = await _qbService.GarantirGerenciadoEmExecucaoAsync(
             DownloaderAtivo, ConfigAtual, forcar: true, ct).ConfigureAwait(false);
+        var dlAntigo = DownloaderAtivo;
         ConfigAtual = _configStore.Carregar();
-        var (dl, _, _) = _factory.RecarregarSeConcreto(ConfigAtual, DownloaderAtivo, PostProcessorAtivo, PlayerAtivo);
-        AplicarAdaptadoresRecarregados(ConfigAtual, dl, null, null);
+        var (dl, _, _) = _factory.RecarregarSeConcreto(ConfigAtual, dlAntigo, PostProcessorAtivo, PlayerAtivo);
+        AplicarAdaptadoresRecarregados(cfgAnt, ConfigAtual, dl, null, null);
+        if (dl is not null && !ReferenceEquals(dl, dlAntigo))
+        {
+            AceAdapterFactory.AgendarDescarteSeguro(null, dlAntigo);
+        }
         _notificarAtualizacao();
         return (ok, msg);
     }

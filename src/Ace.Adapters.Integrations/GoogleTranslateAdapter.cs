@@ -22,6 +22,7 @@ public sealed class GoogleTranslateAdapter : ISynopsisTranslatorPort, IDisposabl
     private readonly Lock _disjuntorLock = new();
     private int _falhasConsecutivas;
     private DateTimeOffset _abertoAte = DateTimeOffset.MinValue;
+    private bool _sondaHalfOpenEmAndamento;
 
     public GoogleTranslateAdapter(
         string endpointUrl = EndpointPadrao,
@@ -47,7 +48,7 @@ public sealed class GoogleTranslateAdapter : ISynopsisTranslatorPort, IDisposabl
     {
         lock (_disjuntorLock)
         {
-            return _now() >= _abertoAte;
+            return _now() >= _abertoAte && !_sondaHalfOpenEmAndamento;
         }
     }
 
@@ -57,25 +58,38 @@ public sealed class GoogleTranslateAdapter : ISynopsisTranslatorPort, IDisposabl
         CancellationToken ct = default)
     {
         var blocos = DividirEmBlocos(texto);
-        if (blocos.Count == 0 || !EstaDisponivel())
+        if (blocos.Count == 0 || !TentarIniciarRequisicao(out var ehSondaHalfOpen))
         {
             return null;
         }
 
-        var destino = NormalizarDestino(idiomaDestino);
-        var traduzidos = new List<string>(blocos.Count);
-        foreach (var bloco in blocos)
+        try
         {
-            var trecho = await TraduzirBlocoAsync(bloco, destino, ct).ConfigureAwait(false);
-            if (trecho is null)
+            var destino = NormalizarDestino(idiomaDestino);
+            var traduzidos = new List<string>(blocos.Count);
+            foreach (var bloco in blocos)
             {
-                return null;
+                var trecho = await TraduzirBlocoAsync(bloco, destino, ehSondaHalfOpen, ct).ConfigureAwait(false);
+                if (trecho is null)
+                {
+                    return null;
+                }
+                traduzidos.Add(trecho);
             }
-            traduzidos.Add(trecho);
-        }
 
-        var resultado = string.Join("\n\n", traduzidos).Trim();
-        return string.IsNullOrEmpty(resultado) ? null : resultado;
+            var resultado = string.Join("\n\n", traduzidos).Trim();
+            return string.IsNullOrEmpty(resultado) ? null : resultado;
+        }
+        finally
+        {
+            if (ehSondaHalfOpen)
+            {
+                lock (_disjuntorLock)
+                {
+                    _sondaHalfOpenEmAndamento = false;
+                }
+            }
+        }
     }
 
     public void Fechar() => Dispose();
@@ -159,11 +173,11 @@ public sealed class GoogleTranslateAdapter : ISynopsisTranslatorPort, IDisposabl
         }
     }
 
-    private async Task<string?> TraduzirBlocoAsync(string bloco, string destino, CancellationToken ct)
+    private async Task<string?> TraduzirBlocoAsync(string bloco, string destino, bool ehSondaHalfOpen, CancellationToken ct)
     {
         for (var tentativa = 0; tentativa < _maxRetries; tentativa++)
         {
-            if (!EstaDisponivel())
+            if (!ehSondaHalfOpen && !EstaDisponivel())
             {
                 return null;
             }
@@ -174,11 +188,11 @@ public sealed class GoogleTranslateAdapter : ISynopsisTranslatorPort, IDisposabl
                 using var resp = await _httpClient.GetAsync(url, ct).ConfigureAwait(false);
                 var status = (int)resp.StatusCode;
 
-                if (status is 400 or 401 or 403 or 404)
+                if (status is 400 or 401 or 404)
                 {
                     return null;
                 }
-                if (resp.StatusCode == HttpStatusCode.TooManyRequests)
+                if (resp.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.Forbidden)
                 {
                     RegistrarFalha(abrirImediato: true);
                     return null;
@@ -202,8 +216,8 @@ public sealed class GoogleTranslateAdapter : ISynopsisTranslatorPort, IDisposabl
             }
             catch
             {
-                RegistrarFalha(abrirImediato: false);
-                if (tentativa + 1 >= _maxRetries || !EstaDisponivel())
+                RegistrarFalha(abrirImediato: ehSondaHalfOpen);
+                if (tentativa + 1 >= _maxRetries || !PodeContinuarTentativas())
                 {
                     return null;
                 }
@@ -213,12 +227,47 @@ public sealed class GoogleTranslateAdapter : ISynopsisTranslatorPort, IDisposabl
         return null;
     }
 
+    private bool TentarIniciarRequisicao(out bool ehSondaHalfOpen)
+    {
+        lock (_disjuntorLock)
+        {
+            var agora = _now();
+            if (agora < _abertoAte)
+            {
+                ehSondaHalfOpen = false;
+                return false;
+            }
+            if (_abertoAte > DateTimeOffset.MinValue)
+            {
+                if (_sondaHalfOpenEmAndamento)
+                {
+                    ehSondaHalfOpen = false;
+                    return false;
+                }
+                _sondaHalfOpenEmAndamento = true;
+                ehSondaHalfOpen = true;
+                return true;
+            }
+            ehSondaHalfOpen = false;
+            return true;
+        }
+    }
+
+    private bool PodeContinuarTentativas()
+    {
+        lock (_disjuntorLock)
+        {
+            return _now() >= _abertoAte;
+        }
+    }
+
     private void RegistrarSucesso()
     {
         lock (_disjuntorLock)
         {
             _falhasConsecutivas = 0;
             _abertoAte = DateTimeOffset.MinValue;
+            _sondaHalfOpenEmAndamento = false;
         }
     }
 
@@ -226,6 +275,7 @@ public sealed class GoogleTranslateAdapter : ISynopsisTranslatorPort, IDisposabl
     {
         lock (_disjuntorLock)
         {
+            _sondaHalfOpenEmAndamento = false;
             if (abrirImediato)
             {
                 _falhasConsecutivas = _limiarFalhas;

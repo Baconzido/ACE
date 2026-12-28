@@ -5,7 +5,7 @@ using Ace.Ports;
 
 namespace Ace.Adapters.Persistence;
 
-/// <summary>Cache persistente em disco de sinopses traduzidas indexado por anilist_id e hash SHA-1.</summary>
+/// <summary>Cache persistente em disco de sinopses traduzidas indexado por anilist_id e hash SHA-256 (leitura tolerante a SHA-1 legado).</summary>
 public sealed class SynopsisCacheStore : ISynopsisCachePort
 {
     private const string NomeArquivoCache = "sinopses_pt_cache.json";
@@ -65,11 +65,13 @@ public sealed class SynopsisCacheStore : ISynopsisCachePort
         }
 
         var hashEsperado = HashTexto(limpo);
+        var hashLegado = HashTextoLegadoSha1(limpo);
         lock (_lock)
         {
             GarantirCarregado();
             if (_entradas.TryGetValue(anilistId.ToString(), out var item)
-                && string.Equals(item.Hash, hashEsperado, StringComparison.Ordinal)
+                && (string.Equals(item.Hash, hashEsperado, StringComparison.Ordinal)
+                    || string.Equals(item.Hash, hashLegado, StringComparison.Ordinal))
                 && !string.IsNullOrEmpty(item.Pt))
             {
                 return item.Pt;
@@ -198,6 +200,12 @@ public sealed class SynopsisCacheStore : ISynopsisCachePort
     }
 
     private static string HashTexto(string texto)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(texto.Trim()));
+        return Convert.ToHexStringLower(bytes);
+    }
+
+    private static string HashTextoLegadoSha1(string texto)
     {
         var bytes = SHA1.HashData(Encoding.UTF8.GetBytes(texto.Trim()));
         return Convert.ToHexStringLower(bytes)[..12];

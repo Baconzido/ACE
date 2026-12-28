@@ -1,4 +1,5 @@
 using Ace.Adapters.System;
+using Ace.Desktop.Infra;
 using Ace.Domain;
 using Ace.Presentation;
 using Ace.Presentation.ViewModels;
@@ -23,6 +24,7 @@ public sealed partial class AbaConfigIntegracoesView : UserControl
             "Instância dedicada do ACE (2 instâncias — Zero-Config)",
             "Instância única — Usar meu qBittorrent atual (WebUI Manual)"
         };
+        DetachedFromVisualTree += (_, _) => { if (_vm is not null) { _vm.PropertyChanged -= OnVmPropertyChanged; } };
     }
 
     public void Vincular(ConfiguracoesViewModel vm)
@@ -49,10 +51,7 @@ public sealed partial class AbaConfigIntegracoesView : UserControl
             TxtAnimeScheduleKey.Text = cfg.AnimescheduleApiKey ?? string.Empty;
             AtualizarVisibilidadeModoQb(ajustarUrl: false);
         }
-        finally
-        {
-            _vinculando = false;
-        }
+        finally { _vinculando = false; }
         SincronizarDiagnostico();
         VerificarAvisoTradutorLegado();
     }
@@ -81,16 +80,16 @@ public sealed partial class AbaConfigIntegracoesView : UserControl
     private void OnVmPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (_vm is null) { return; }
-        Dispatcher.UIThread.Post(() =>
+        Action atualizar = () =>
         {
             BarProgressoIntegracoes.IsVisible = _vm.Ocupado && _vm.ProgressoAtualizacao > 0;
             BarProgressoIntegracoes.Value = Math.Clamp(_vm.ProgressoAtualizacao, 0, 100);
             TxtStatusIntegracoes.Text = _vm.StatusIntegracoes;
-        });
+        };
+        if (Dispatcher.UIThread.CheckAccess()) { atualizar(); } else { Dispatcher.UIThread.Post(atualizar); }
     }
 
-    private void OnModoQbChanged(object? sender, SelectionChangedEventArgs e)
-        => AtualizarVisibilidadeModoQb(ajustarUrl: !_vinculando);
+    private void OnModoQbChanged(object? sender, SelectionChangedEventArgs e) => AtualizarVisibilidadeModoQb(ajustarUrl: !_vinculando);
 
     private void OnTrocarParaInstanciaUnicaClick(object? sender, RoutedEventArgs e)
     {
@@ -112,17 +111,10 @@ public sealed partial class AbaConfigIntegracoesView : UserControl
         PainelQbManual.IsVisible = !duasInstancias;
         ChkQbEncerrar.IsVisible = duasInstancias;
         BtnIniciarZeroConfig.IsVisible = duasInstancias;
-
         if (!ajustarUrl) { return; }
         var urlAtual = (TxtQbUrl.Text ?? string.Empty).Trim();
-        if (!duasInstancias && (string.IsNullOrWhiteSpace(urlAtual) || urlAtual.Contains(":18080", StringComparison.Ordinal)))
-        {
-            TxtQbUrl.Text = "http://127.0.0.1:8080";
-        }
-        else if (duasInstancias && (string.IsNullOrWhiteSpace(urlAtual) || urlAtual.Contains(":8080", StringComparison.Ordinal)))
-        {
-            TxtQbUrl.Text = "http://127.0.0.1:18080";
-        }
+        if (!duasInstancias && (string.IsNullOrWhiteSpace(urlAtual) || urlAtual.Contains(":18080", StringComparison.Ordinal))) { TxtQbUrl.Text = "http://127.0.0.1:8080"; }
+        else if (duasInstancias && (string.IsNullOrWhiteSpace(urlAtual) || urlAtual.Contains(":8080", StringComparison.Ordinal))) { TxtQbUrl.Text = "http://127.0.0.1:18080"; }
     }
 
     private void SincronizarDiagnostico()
@@ -139,16 +131,16 @@ public sealed partial class AbaConfigIntegracoesView : UserControl
     private static string FormatarLinha(string nome, bool ok, string origem, string caminho)
         => ok ? $"{nome}: Pronto ({origem}) — {caminho}" : $"{nome}: Ausente";
 
-    private async void OnTestarQbClick(object? sender, RoutedEventArgs e)
+    private void OnTestarQbClick(object? sender, RoutedEventArgs e) => ExecutarAcao(async () =>
     {
         if (_vm is null) { return; }
         AplicarNoDraft();
         var diag = await _vm.TestarConexaoQbAsync(_vm.Draft).ConfigureAwait(true);
         var visual = QBittorrentPresenter.ApresentarDiagnostico(diag);
         TxtStatusIntegracoes.Text = $"{visual.TituloCurto}: {visual.DetalheAmigavel}";
-    }
+    });
 
-    private async void OnIniciarQbClick(object? sender, RoutedEventArgs e)
+    private void OnIniciarQbClick(object? sender, RoutedEventArgs e) => ExecutarAcao(async () =>
     {
         if (_vm is null) { return; }
         AplicarNoDraft();
@@ -156,7 +148,7 @@ public sealed partial class AbaConfigIntegracoesView : UserControl
         await _vm.IniciarQbGerenciadoAsync().ConfigureAwait(true);
         _vm.RecarregarFerramentas();
         Vincular(_vm);
-    }
+    });
 
     private void OnDetectarTudoClick(object? sender, RoutedEventArgs e)
     {
@@ -166,11 +158,11 @@ public sealed partial class AbaConfigIntegracoesView : UserControl
         SincronizarDiagnostico();
     }
 
-    private async void OnBaixarMpchcClick(object? sender, RoutedEventArgs e) { if (_vm is not null) { await _vm.BaixarMpchcAsync().ConfigureAwait(true); SincronizarDiagnostico(); } }
-    private async void OnBaixarTradutorClick(object? sender, RoutedEventArgs e) { if (_vm is not null) { await _vm.BaixarTradutorAsync().ConfigureAwait(true); SincronizarDiagnostico(); } }
-    private async void OnWingetQbClick(object? sender, RoutedEventArgs e) => await InstalarWingetAsync("qbittorrent").ConfigureAwait(true);
-    private async void OnWingetMpchcClick(object? sender, RoutedEventArgs e) => await InstalarWingetAsync("mpchc").ConfigureAwait(true);
-    private async void OnWingetMkvClick(object? sender, RoutedEventArgs e) => await InstalarWingetAsync("mkvtoolnix").ConfigureAwait(true);
+    private void OnBaixarMpchcClick(object? sender, RoutedEventArgs e) => ExecutarAcao(async () => { if (_vm is not null) { await _vm.BaixarMpchcAsync().ConfigureAwait(true); SincronizarDiagnostico(); } });
+    private void OnBaixarTradutorClick(object? sender, RoutedEventArgs e) => ExecutarAcao(async () => { if (_vm is not null) { await _vm.BaixarTradutorAsync().ConfigureAwait(true); SincronizarDiagnostico(); } });
+    private void OnWingetQbClick(object? sender, RoutedEventArgs e) => ExecutarAcao(() => InstalarWingetAsync("qbittorrent"));
+    private void OnWingetMpchcClick(object? sender, RoutedEventArgs e) => ExecutarAcao(() => InstalarWingetAsync("mpchc"));
+    private void OnWingetMkvClick(object? sender, RoutedEventArgs e) => ExecutarAcao(() => InstalarWingetAsync("mkvtoolnix"));
 
     private async Task InstalarWingetAsync(string ferramenta)
     {
@@ -179,13 +171,17 @@ public sealed partial class AbaConfigIntegracoesView : UserControl
         SincronizarDiagnostico();
     }
 
-    private async void OnProcurarQbExeClick(object? sender, RoutedEventArgs e) => await PreencherArquivoAsync(TxtQbExe, "Selecionar executável qBittorrent").ConfigureAwait(true);
-    private async void OnProcurarMpchcClick(object? sender, RoutedEventArgs e) => await PreencherArquivoAsync(TxtMpchcExe, "Selecionar executável MPC-HC").ConfigureAwait(true);
-    private async void OnProcurarTradutorClick(object? sender, RoutedEventArgs e)
+    private void OnProcurarQbExeClick(object? sender, RoutedEventArgs e) => ExecutarAcao(() => PreencherArquivoAsync(TxtQbExe, "Selecionar executável qBittorrent"));
+    private void OnProcurarMpchcClick(object? sender, RoutedEventArgs e) => ExecutarAcao(() => PreencherArquivoAsync(TxtMpchcExe, "Selecionar executável MPC-HC"));
+    private void OnProcurarTradutorClick(object? sender, RoutedEventArgs e) => ExecutarAcao(async () => { await PreencherArquivoAsync(TxtTradutorExe, "Selecionar TradutorLegendas").ConfigureAwait(true); VerificarAvisoTradutorLegado(); });
+    private void OnProcurarPythonClick(object? sender, RoutedEventArgs e) => ExecutarAcao(() => PreencherArquivoAsync(TxtTradutorPython, "Selecionar python.exe"));
+    private void OnProcurarQbPerfilClick(object? sender, RoutedEventArgs e) => ExecutarAcao(async () =>
     {
-        await PreencherArquivoAsync(TxtTradutorExe, "Selecionar TradutorLegendas").ConfigureAwait(true);
-        VerificarAvisoTradutorLegado();
-    }
+        var top = TopLevel.GetTopLevel(this);
+        if (top?.StorageProvider is null) { return; }
+        var pastas = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Selecionar pasta de perfil", AllowMultiple = false }).ConfigureAwait(true);
+        if (pastas.Count > 0 && pastas[0].TryGetLocalPath() is { } p) { TxtQbPerfil.Text = p; }
+    });
 
     private void VerificarAvisoTradutorLegado()
     {
@@ -193,15 +189,6 @@ public sealed partial class AbaConfigIntegracoesView : UserControl
         {
             TxtStatusIntegracoes.Text = "Atenção: executáveis legados/clássicos abrem a interface gráfica e não suportam --headless. Use TradutorLegendas26.py (com Python do venv) ou a versão atual de TradutorLegendas.exe.";
         }
-    }
-    private async void OnProcurarPythonClick(object? sender, RoutedEventArgs e) => await PreencherArquivoAsync(TxtTradutorPython, "Selecionar python.exe").ConfigureAwait(true);
-
-    private async void OnProcurarQbPerfilClick(object? sender, RoutedEventArgs e)
-    {
-        var top = TopLevel.GetTopLevel(this);
-        if (top?.StorageProvider is null) { return; }
-        var pastas = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = "Selecionar pasta de perfil", AllowMultiple = false }).ConfigureAwait(true);
-        if (pastas.Count > 0 && pastas[0].TryGetLocalPath() is { } p) { TxtQbPerfil.Text = p; }
     }
 
     private async Task PreencherArquivoAsync(TextBox alvo, string titulo)
@@ -212,8 +199,6 @@ public sealed partial class AbaConfigIntegracoesView : UserControl
         if (arqs.Count > 0 && arqs[0].TryGetLocalPath() is { } p) { alvo.Text = p; }
     }
 
-    private void OnAbrirLinkClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not null && sender is Button { Tag: string url }) { _vm.AbrirUrl(url); }
-    }
+    private void OnAbrirLinkClick(object? sender, RoutedEventArgs e) { if (_vm is not null && sender is Button { Tag: string url }) { _vm.AbrirUrl(url); } }
+    private void ExecutarAcao(Func<Task> acao) => UiAsyncGuard.FireAndForget(acao, msg => TxtStatusIntegracoes.Text = $"Falha: {msg}");
 }

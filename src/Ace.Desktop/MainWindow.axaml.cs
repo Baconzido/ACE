@@ -57,16 +57,16 @@ public sealed partial class MainWindow : Window
                 }));
 
         _vm.PropertyChanged += OnViewModelPropertyChanged;
-        Opened += OnWindowOpenedAsync;
+        Opened += OnWindowOpened;
         AplicarTema(_vm.PaletaAtual);
         SincronizarTudo();
     }
 
-    private async void OnWindowOpenedAsync(object? sender, EventArgs e)
+    private void OnWindowOpened(object? sender, EventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         AplicarGeometriaInicial();
         await VerificarWizardInicialAsync().ConfigureAwait(true);
-    }
+    }, msg => _vm.Rodape.MensagemStatus = $"Falha ao abrir janela: {msg}");
 
     private void AplicarGeometriaInicial()
     {
@@ -130,7 +130,7 @@ public sealed partial class MainWindow : Window
             case nameof(MainWindowViewModel.WatchlistFiltrada) or nameof(MainWindowViewModel.EstadoVazioWatchlist):
                 WatchlistPanel.Sincronizar(_vm);
                 break;
-            case nameof(MainWindowViewModel.Logs) or nameof(MainWindowViewModel.MensagemStatus) or nameof(MainWindowViewModel.Ocupado):
+            case nameof(MainWindowViewModel.Logs) or nameof(MainWindowViewModel.MensagemStatus) or nameof(MainWindowViewModel.Ocupado) or nameof(MainWindowViewModel.StatusCicloTexto) or nameof(MainWindowViewModel.ConsoleExpandido):
                 RodapeView.Sincronizar(_vm);
                 if (_vm.DevMode) { SistemaView.Sincronizar(_vm); }
                 break;

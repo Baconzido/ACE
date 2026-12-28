@@ -1,8 +1,5 @@
 using System.Globalization;
-using System.Net;
-using System.Net.Sockets;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Ace.Domain;
 using Ace.Ports;
 
@@ -11,27 +8,14 @@ namespace Ace.Adapters.Integrations;
 /// <summary>Gerencia envio e monitoramento de torrents via WebUI REST API v2 do qBittorrent.</summary>
 public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagnosticsPort, IDisposable
 {
-    private static readonly Regex ReBtih = new(
-        @"(?:^|[?&])xt=urn:btih:([A-Za-z0-9]+)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static readonly Regex ReHex40 = new("^[0-9a-fA-F]{40}$", RegexOptions.Compiled);
-
     private static readonly HashSet<string> EstadosSeedSeguros = new(StringComparer.Ordinal)
     {
         "uploading", "stalledUP", "queuedUP", "pausedUP", "stoppedUP", "forcedUP",
     };
 
-    private readonly string _url;
-    private readonly string _username;
-    private readonly string _password;
+    private readonly QBittorrentSessionClient _sessao;
     private readonly string _category;
-    private readonly HttpClient _httpClient;
-    private readonly bool _ownsHttpClient;
-    private readonly bool _verificarPortaLocalTcp;
     private readonly Func<string, long> _obterTamanhoArquivoLocal;
-    private readonly SemaphoreSlim _authLock = new(1, 1);
-    private bool _autenticado;
 
     public QBittorrentWebUiAdapter(
         string url = "http://127.0.0.1:18080",
@@ -43,119 +27,61 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
         bool? verificarPortaLocalTcp = null,
         Func<string, long>? obterTamanhoArquivoLocal = null)
     {
-        _url = (string.IsNullOrWhiteSpace(url) ? "http://127.0.0.1:18080" : url).Trim().TrimEnd('/');
-        _username = username ?? string.Empty;
-        _password = password ?? string.Empty;
+        var baseUrl = (string.IsNullOrWhiteSpace(url) ? "http://127.0.0.1:18080" : url).Trim().TrimEnd('/');
         _category = string.IsNullOrWhiteSpace(category) ? "ace" : category.Trim();
-        _ownsHttpClient = httpClient is null;
-        _verificarPortaLocalTcp = verificarPortaLocalTcp ?? (httpClient is null);
         _obterTamanhoArquivoLocal = obterTamanhoArquivoLocal ?? ObterTamanhoDiscoReal;
-
-        if (httpClient is not null)
-        {
-            _httpClient = httpClient;
-        }
-        else
-        {
-            var handler = new HttpClientHandler
-            {
-                UseCookies = true,
-                CookieContainer = new CookieContainer(),
-            };
-            _httpClient = new HttpClient(handler)
-            {
-                Timeout = timeout ?? TimeSpan.FromSeconds(3),
-            };
-        }
+        _sessao = new QBittorrentSessionClient(
+            baseUrl,
+            username ?? string.Empty,
+            password ?? string.Empty,
+            httpClient,
+            timeout,
+            verificarPortaLocalTcp);
     }
 
     /// <summary>Extrai e normaliza o infoHash SHA-1 hexadecimal (40 chars) de uma URI magnet (Hex ou Base32).</summary>
-    public static string? ExtrairHashDeMagnet(string? magnetUrl)
-    {
-        if (string.IsNullOrWhiteSpace(magnetUrl))
-        {
-            return null;
-        }
-        var match = ReBtih.Match(magnetUrl.Trim());
-        if (!match.Success)
-        {
-            return null;
-        }
-        var bruto = match.Groups[1].Value;
-        if (ReHex40.IsMatch(bruto))
-        {
-            return bruto.ToLowerInvariant();
-        }
-        if (bruto.Length == 32)
-        {
-            var bytes = DecodeBase32(bruto);
-            return bytes is { Length: 20 } ? Convert.ToHexStringLower(bytes) : null;
-        }
-        return null;
-    }
+    public static string? ExtrairHashDeMagnet(string? magnetUrl) =>
+        MagnetHashParser.ExtrairHashDeMagnet(magnetUrl);
 
-    public async Task<DiagnosticoConexaoDownloader> DiagnosticarConexaoAsync(CancellationToken ct = default)
-    {
-        if (_verificarPortaLocalTcp && !await PortaLocalAcessivelAsync(_url, ct).ConfigureAwait(false))
-        {
-            _autenticado = false;
-            return new DiagnosticoConexaoDownloader(
-                false,
-                StatusConexaoDownloader.OfflineRecusado,
-                "qBittorrent fechado ou WebUI desativada na porta configurada.",
-                UrlTestada: _url);
-        }
-
-        try
-        {
-            using var resp = await EnviarAutenticadoAsync(
-                () => new HttpRequestMessage(HttpMethod.Get, $"{_url}/api/v2/app/version"),
-                ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-            {
-                var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                return ClassificarStatusHttp(resp.StatusCode, body);
-            }
-            var versao = (await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)).Trim();
-            return new DiagnosticoConexaoDownloader(
-                true,
-                StatusConexaoDownloader.Conectado,
-                "Conexão estabelecida com sucesso!",
-                string.IsNullOrEmpty(versao) ? null : versao,
-                _url);
-        }
-        catch (QBAuthException authExc)
-        {
-            return new DiagnosticoConexaoDownloader(
-                false,
-                authExc.Codigo,
-                authExc.Message,
-                UrlTestada: _url);
-        }
-        catch (Exception exc)
-        {
-            _autenticado = false;
-            return ClassificarExcecao(exc);
-        }
-    }
+    public Task<DiagnosticoConexaoDownloader> DiagnosticarConexaoAsync(CancellationToken ct = default) =>
+        _sessao.DiagnosticarConexaoAsync(ct);
 
     public async Task<bool> EstaOnlineAsync(CancellationToken ct = default) =>
-        (await DiagnosticarConexaoAsync(ct).ConfigureAwait(false)).Ok;
+        (await _sessao.DiagnosticarConexaoAsync(ct).ConfigureAwait(false)).Ok;
 
     public async Task<bool> EncerrarAplicacaoAsync(CancellationToken ct = default)
     {
         try
         {
-            using var resp = await EnviarAutenticadoAsync(
-                () => new HttpRequestMessage(HttpMethod.Post, $"{_url}/api/v2/app/shutdown"),
+            using var resp = await _sessao.EnviarAutenticadoAsync(
+                () => new HttpRequestMessage(HttpMethod.Post, $"{_sessao.BaseUrl}/api/v2/app/shutdown"),
                 ct).ConfigureAwait(false);
-            _autenticado = false;
+            _sessao.InvalidarSessao();
             return resp.IsSuccessStatusCode;
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _autenticado = false;
+            _sessao.InvalidarSessao();
             return false;
+        }
+    }
+
+    public async Task<IReadOnlyList<TorrentStatus>> ListarTodosTorrentsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            using var resp = await _sessao.EnviarAutenticadoAsync(
+                () => new HttpRequestMessage(HttpMethod.Get, $"{_sessao.BaseUrl}/api/v2/torrents/info"),
+                ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return [];
+            }
+            return ParsearListaTorrents(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return [];
         }
     }
 
@@ -173,7 +99,7 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
 
         try
         {
-            using var resp = await EnviarAutenticadoAsync(() =>
+            using var resp = await _sessao.EnviarAutenticadoAsync(() =>
             {
                 var campos = new List<KeyValuePair<string, string>>
                 {
@@ -187,7 +113,7 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
                     campos.Add(new("autoTMM", "false"));
                     campos.Add(new("useDownloadPath", "false"));
                 }
-                return new HttpRequestMessage(HttpMethod.Post, $"{_url}/api/v2/torrents/add")
+                return new HttpRequestMessage(HttpMethod.Post, $"{_sessao.BaseUrl}/api/v2/torrents/add")
                 {
                     Content = new FormUrlEncodedContent(campos),
                 };
@@ -200,9 +126,8 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
             var texto = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             return texto.Contains("fail", StringComparison.OrdinalIgnoreCase) ? null : torrentHash;
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _autenticado = false;
             return null;
         }
     }
@@ -217,20 +142,18 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
 
         try
         {
-            using var resp = await EnviarAutenticadoAsync(
-                () => new HttpRequestMessage(HttpMethod.Get, $"{_url}/api/v2/torrents/info?hashes={Uri.EscapeDataString(hashNorm)}"),
+            using var resp = await _sessao.EnviarAutenticadoAsync(
+                () => new HttpRequestMessage(HttpMethod.Get, $"{_sessao.BaseUrl}/api/v2/torrents/info?hashes={Uri.EscapeDataString(hashNorm)}"),
                 ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 return null;
             }
-
             var lista = ParsearListaTorrents(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), hashNorm);
             return lista.FirstOrDefault();
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _autenticado = false;
             return null;
         }
     }
@@ -252,22 +175,20 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
         try
         {
             var hashesParam = string.Join('|', unicos);
-            using var resp = await EnviarAutenticadoAsync(
-                () => new HttpRequestMessage(HttpMethod.Get, $"{_url}/api/v2/torrents/info?hashes={Uri.EscapeDataString(hashesParam)}"),
+            using var resp = await _sessao.EnviarAutenticadoAsync(
+                () => new HttpRequestMessage(HttpMethod.Get, $"{_sessao.BaseUrl}/api/v2/torrents/info?hashes={Uri.EscapeDataString(hashesParam)}"),
                 ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
                 return new Dictionary<string, TorrentStatus>();
             }
-
             var lista = ParsearListaTorrents(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
             return lista
                 .Where(t => !string.IsNullOrEmpty(t.Hash))
                 .ToDictionary(t => t.Hash, StringComparer.Ordinal);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _autenticado = false;
             return new Dictionary<string, TorrentStatus>();
         }
     }
@@ -277,57 +198,7 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
         CancellationToken ct = default)
     {
         var status = await ObterStatusTorrentAsync(torrentHash, ct).ConfigureAwait(false);
-        if (status is null)
-        {
-            return [];
-        }
-
-        try
-        {
-            using var resp = await EnviarAutenticadoAsync(
-                () => new HttpRequestMessage(HttpMethod.Get, $"{_url}/api/v2/torrents/files?hash={Uri.EscapeDataString(status.Hash)}"),
-                ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-            {
-                return [];
-            }
-
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-            if (doc.RootElement.ValueKind != JsonValueKind.Array)
-            {
-                return [];
-            }
-
-            var resultado = new List<TorrentFileEntry>();
-            var idxEnum = 0;
-            foreach (var arq in doc.RootElement.EnumerateArray())
-            {
-                var rel = GetString(arq, "name");
-                if (string.IsNullOrEmpty(rel))
-                {
-                    idxEnum++;
-                    continue;
-                }
-                var full = !string.IsNullOrWhiteSpace(status.SavePath)
-                    ? Path.GetFullPath(Path.Combine(status.SavePath, rel))
-                    : Path.GetFullPath(rel);
-
-                resultado.Add(new TorrentFileEntry(
-                    index: GetInt(arq, "index", idxEnum),
-                    relativePath: rel,
-                    fullPath: full,
-                    sizeBytes: GetLong(arq, "size", 0),
-                    progress: GetDouble(arq, "progress", status.Progress),
-                    priority: GetInt(arq, "priority", 1)));
-                idxEnum++;
-            }
-            return resultado;
-        }
-        catch
-        {
-            _autenticado = false;
-            return [];
-        }
+        return status is null ? [] : await ListarArquivosComStatusAsync(status, ct).ConfigureAwait(false);
     }
 
     public async Task<bool> DefinirPrioridadeArquivosAsync(
@@ -349,7 +220,7 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
 
         try
         {
-            using var resp = await EnviarAutenticadoAsync(() => new HttpRequestMessage(HttpMethod.Post, $"{_url}/api/v2/torrents/filePrio")
+            using var resp = await _sessao.EnviarAutenticadoAsync(() => new HttpRequestMessage(HttpMethod.Post, $"{_sessao.BaseUrl}/api/v2/torrents/filePrio")
             {
                 Content = new FormUrlEncodedContent(
                 [
@@ -360,9 +231,8 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
             }, ct).ConfigureAwait(false);
             return resp.IsSuccessStatusCode;
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _autenticado = false;
             return false;
         }
     }
@@ -374,49 +244,24 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
         {
             return null;
         }
-        var arquivos = await ListarArquivosTorrentAsync(status.Hash, ct).ConfigureAwait(false);
-        var videos = arquivos.Where(a => BatchFileResolver.EhArquivoVideo(a.RelativePath)).ToList();
-        if (videos.Count > 0)
-        {
-            return videos.MaxBy(v => v.SizeBytes)?.FullPath;
-        }
-        if (!string.IsNullOrWhiteSpace(status.ContentPath) && BatchFileResolver.EhArquivoVideo(status.ContentPath))
-        {
-            return Path.GetFullPath(status.ContentPath);
-        }
-        return null;
+        var arquivos = await ListarArquivosComStatusAsync(status, ct).ConfigureAwait(false);
+        return ResolverArquivoPrincipal(status, arquivos);
     }
 
     public async Task<string?> ObterArquivoEpisodioAsync(
         string torrentHash,
         double episodeNumber,
         int? seasonNumber = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        RecapPolicy recapPolicy = RecapPolicy.Ignorar)
     {
         var status = await ObterStatusTorrentAsync(torrentHash, ct).ConfigureAwait(false);
         if (status is null)
         {
             return null;
         }
-
-        var arquivos = await ListarArquivosTorrentAsync(status.Hash, ct).ConfigureAwait(false);
-        if (arquivos.Count > 0)
-        {
-            return BatchFileResolver.ResolverArquivoEpisodio(arquivos, episodeNumber, seasonNumber)?.FullPath;
-        }
-
-        if (!string.IsNullOrWhiteSpace(status.ContentPath) && BatchFileResolver.EhArquivoVideo(status.ContentPath))
-        {
-            var caminhoUnico = Path.GetFullPath(status.ContentPath);
-            var entryUnica = new TorrentFileEntry(
-                index: 0,
-                relativePath: Path.GetFileName(caminhoUnico),
-                fullPath: caminhoUnico,
-                sizeBytes: _obterTamanhoArquivoLocal(caminhoUnico),
-                progress: status.Progress);
-            return BatchFileResolver.ResolverArquivoEpisodio([entryUnica], episodeNumber, seasonNumber)?.FullPath;
-        }
-        return null;
+        var arquivos = await ListarArquivosComStatusAsync(status, ct).ConfigureAwait(false);
+        return ResolverArquivoEpisodio(status, arquivos, episodeNumber, seasonNumber, recapPolicy);
     }
 
     public async Task<bool> EstaConcluidoParaProcessamentoAsync(
@@ -430,18 +275,14 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
             return false;
         }
 
-        if (episodeNumber.HasValue)
+        var arquivos = await ListarArquivosComStatusAsync(status, ct).ConfigureAwait(false);
+        if (episodeNumber.HasValue && arquivos.Count > 0)
         {
-            var arquivos = await ListarArquivosTorrentAsync(status.Hash, ct).ConfigureAwait(false);
-            if (arquivos.Count > 0)
-            {
-                var entry = BatchFileResolver.ResolverArquivoEpisodio(arquivos, episodeNumber.Value);
-                if (entry is null || entry.Priority <= 0 || entry.Progress < 1.0)
-                {
-                    return false;
-                }
-                return _obterTamanhoArquivoLocal(entry.FullPath) > 0;
-            }
+            var entry = BatchFileResolver.ResolverArquivoEpisodio(arquivos, episodeNumber.Value);
+            return entry is not null
+                && entry.Priority > 0
+                && entry.Progress >= 1.0
+                && _obterTamanhoArquivoLocal(entry.FullPath) > 0;
         }
 
         if (status.Progress < 1.0 || status.AmountLeft != 0)
@@ -450,8 +291,8 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
         }
 
         var caminho = episodeNumber.HasValue
-            ? await ObterArquivoEpisodioAsync(status.Hash, episodeNumber.Value, ct: ct).ConfigureAwait(false)
-            : await ObterArquivoPrincipalAsync(status.Hash, ct).ConfigureAwait(false);
+            ? ResolverArquivoEpisodio(status, arquivos, episodeNumber.Value, seasonNumber: null)
+            : ResolverArquivoPrincipal(status, arquivos);
         return !string.IsNullOrWhiteSpace(caminho) && _obterTamanhoArquivoLocal(caminho) > 0;
     }
 
@@ -465,15 +306,14 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
         }
         try
         {
-            using var resp = await EnviarAutenticadoAsync(() => new HttpRequestMessage(HttpMethod.Post, $"{_url}/api/v2/torrents/setLocation")
+            using var resp = await _sessao.EnviarAutenticadoAsync(() => new HttpRequestMessage(HttpMethod.Post, $"{_sessao.BaseUrl}/api/v2/torrents/setLocation")
             {
                 Content = new FormUrlEncodedContent([new("hashes", hashNorm), new("location", destino)]),
             }, ct).ConfigureAwait(false);
             return resp.IsSuccessStatusCode;
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _autenticado = false;
             return false;
         }
     }
@@ -490,7 +330,7 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
         }
         try
         {
-            using var resp = await EnviarAutenticadoAsync(() => new HttpRequestMessage(HttpMethod.Post, $"{_url}/api/v2/torrents/delete")
+            using var resp = await _sessao.EnviarAutenticadoAsync(() => new HttpRequestMessage(HttpMethod.Post, $"{_sessao.BaseUrl}/api/v2/torrents/delete")
             {
                 Content = new FormUrlEncodedContent(
                 [
@@ -500,135 +340,139 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
             }, ct).ConfigureAwait(false);
             return resp.IsSuccessStatusCode;
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _autenticado = false;
             return false;
         }
     }
 
-    private async Task<HttpResponseMessage> EnviarAutenticadoAsync(
-        Func<HttpRequestMessage> requestFactory,
+    private async Task<IReadOnlyList<TorrentFileEntry>> ListarArquivosComStatusAsync(
+        TorrentStatus status,
         CancellationToken ct)
     {
-        if (!_autenticado)
-        {
-            await GarantirLoginAsync(ct).ConfigureAwait(false);
-        }
-
-        using var req1 = requestFactory();
-        var resp = await _httpClient.SendAsync(req1, ct).ConfigureAwait(false);
-        if (resp.StatusCode == HttpStatusCode.Forbidden)
-        {
-            resp.Dispose();
-            _autenticado = false;
-            await GarantirLoginAsync(ct).ConfigureAwait(false);
-            using var req2 = requestFactory();
-            resp = await _httpClient.SendAsync(req2, ct).ConfigureAwait(false);
-        }
-        return resp;
-    }
-
-    private async Task GarantirLoginAsync(CancellationToken ct)
-    {
-        await _authLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_autenticado)
+            using var resp = await _sessao.EnviarAutenticadoAsync(
+                () => new HttpRequestMessage(HttpMethod.Get, $"{_sessao.BaseUrl}/api/v2/torrents/files?hash={Uri.EscapeDataString(status.Hash)}"),
+                ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
             {
-                return;
+                return [];
             }
-            using var loginReq = new HttpRequestMessage(HttpMethod.Post, $"{_url}/api/v2/auth/login")
-            {
-                Content = new FormUrlEncodedContent(
-                [
-                    new("username", _username),
-                    new("password", _password),
-                ]),
-            };
-            using var loginResp = await _httpClient.SendAsync(loginReq, ct).ConfigureAwait(false);
-            var body = await loginResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
-            if (loginResp.StatusCode == HttpStatusCode.Forbidden)
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
             {
-                var banido = body.Contains("ban", StringComparison.OrdinalIgnoreCase)
-                    || body.Contains("too many", StringComparison.OrdinalIgnoreCase);
-                throw new QBAuthException(
-                    banido ? StatusConexaoDownloader.IpBanido : StatusConexaoDownloader.AuthInvalida,
-                    banido
-                        ? "IP bloqueado temporariamente pelo qBittorrent após tentativas inválidas."
-                        : "Usuário ou senha inválidos na WebUI do qBittorrent.");
+                return [];
             }
-            if (loginResp.StatusCode == HttpStatusCode.Unauthorized
-                || body.Trim().Equals("Fails.", StringComparison.OrdinalIgnoreCase))
+
+            var prefixoSavePath = NormalizarPrefixoDiretorio(status.SavePath);
+            var resultado = new List<TorrentFileEntry>();
+            var idxEnum = 0;
+            foreach (var arq in doc.RootElement.EnumerateArray())
             {
-                throw new QBAuthException(
-                    StatusConexaoDownloader.AuthInvalida,
-                    "Usuário ou senha inválidos na WebUI do qBittorrent.");
+                var rel = GetString(arq, "name");
+                if (string.IsNullOrEmpty(rel))
+                {
+                    idxEnum++;
+                    continue;
+                }
+
+                var full = ResolverCaminhoSeguro(status.SavePath, prefixoSavePath, rel);
+                if (full is null)
+                {
+                    idxEnum++;
+                    continue;
+                }
+
+                resultado.Add(new TorrentFileEntry(
+                    index: GetInt(arq, "index", idxEnum),
+                    relativePath: rel,
+                    fullPath: full,
+                    sizeBytes: GetLong(arq, "size", 0),
+                    progress: GetDouble(arq, "progress", status.Progress),
+                    priority: GetInt(arq, "priority", 1)));
+                idxEnum++;
             }
-            if (!loginResp.IsSuccessStatusCode)
-            {
-                var diag = ClassificarStatusHttp(loginResp.StatusCode, body);
-                throw new QBAuthException(diag.Codigo, diag.Mensagem);
-            }
-            _autenticado = true;
+            return resultado;
         }
-        finally
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _authLock.Release();
+            return [];
         }
     }
 
-    private DiagnosticoConexaoDownloader ClassificarStatusHttp(HttpStatusCode status, string body)
+    private static string? ResolverArquivoPrincipal(TorrentStatus status, IReadOnlyList<TorrentFileEntry> arquivos)
     {
-        if (status == HttpStatusCode.Forbidden
-            && (body.Contains("ban", StringComparison.OrdinalIgnoreCase) || body.Contains("too many", StringComparison.OrdinalIgnoreCase)))
+        var videos = arquivos.Where(a => BatchFileResolver.EhArquivoVideo(a.RelativePath)).ToList();
+        if (videos.Count > 0)
         {
-            return new DiagnosticoConexaoDownloader(
-                false, StatusConexaoDownloader.IpBanido,
-                "IP bloqueado temporariamente pelo qBittorrent após tentativas inválidas.", UrlTestada: _url);
+            return videos.MaxBy(v => v.SizeBytes)?.FullPath;
         }
-        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        if (!string.IsNullOrWhiteSpace(status.ContentPath) && BatchFileResolver.EhArquivoVideo(status.ContentPath))
         {
-            return new DiagnosticoConexaoDownloader(
-                false, StatusConexaoDownloader.AuthInvalida,
-                "Usuário ou senha inválidos na WebUI do qBittorrent.", UrlTestada: _url);
+            return Path.GetFullPath(status.ContentPath);
         }
-        if (status == HttpStatusCode.NotFound || (int)status >= 400)
-        {
-            return new DiagnosticoConexaoDownloader(
-                false, StatusConexaoDownloader.PortaOutroServico,
-                "A porta configurada respondeu, mas não parece ser uma WebUI válida do qBittorrent.", UrlTestada: _url);
-        }
-        return new DiagnosticoConexaoDownloader(
-            false, StatusConexaoDownloader.ErroDesconhecido,
-            "Não foi possível conectar ao qBittorrent.", UrlTestada: _url);
+        return null;
     }
 
-    private DiagnosticoConexaoDownloader ClassificarExcecao(Exception exc)
+    private string? ResolverArquivoEpisodio(
+        TorrentStatus status,
+        IReadOnlyList<TorrentFileEntry> arquivos,
+        double episodeNumber,
+        int? seasonNumber,
+        RecapPolicy recapPolicy = RecapPolicy.Ignorar)
     {
-        if (exc is TaskCanceledException or TimeoutException)
+        if (arquivos.Count > 0)
         {
-            return new DiagnosticoConexaoDownloader(
-                false, StatusConexaoDownloader.Timeout,
-                "Tempo esgotado ao aguardar resposta da WebUI do qBittorrent.", UrlTestada: _url);
+            return BatchFileResolver.ResolverArquivoEpisodio(arquivos, episodeNumber, seasonNumber, recapPolicy)?.FullPath;
         }
-        if (exc is HttpRequestException hre && hre.InnerException is SocketException)
+        if (!string.IsNullOrWhiteSpace(status.ContentPath) && BatchFileResolver.EhArquivoVideo(status.ContentPath))
         {
-            return new DiagnosticoConexaoDownloader(
-                false, StatusConexaoDownloader.OfflineRecusado,
-                "qBittorrent fechado ou WebUI desativada na porta configurada.", UrlTestada: _url);
+            var caminhoUnico = Path.GetFullPath(status.ContentPath);
+            var entryUnica = new TorrentFileEntry(
+                index: 0,
+                relativePath: Path.GetFileName(caminhoUnico),
+                fullPath: caminhoUnico,
+                sizeBytes: _obterTamanhoArquivoLocal(caminhoUnico),
+                progress: status.Progress);
+            return BatchFileResolver.ResolverArquivoEpisodio([entryUnica], episodeNumber, seasonNumber, recapPolicy)?.FullPath;
         }
-        var msg = exc.Message.ToLowerInvariant();
-        if (msg.Contains("refused") || msg.Contains("recusou") || exc is HttpRequestException)
+        return null;
+    }
+
+    private static string? NormalizarPrefixoDiretorio(string? savePath)
+    {
+        if (string.IsNullOrWhiteSpace(savePath))
         {
-            return new DiagnosticoConexaoDownloader(
-                false, StatusConexaoDownloader.OfflineRecusado,
-                "qBittorrent fechado ou WebUI desativada na porta configurada.", UrlTestada: _url);
+            return null;
         }
-        return new DiagnosticoConexaoDownloader(
-            false, StatusConexaoDownloader.ErroDesconhecido,
-            "Não foi possível conectar ao qBittorrent.", UrlTestada: _url);
+        var abs = Path.GetFullPath(savePath);
+        return abs.EndsWith(Path.DirectorySeparatorChar) ? abs : abs + Path.DirectorySeparatorChar;
+    }
+
+    private static string? ResolverCaminhoSeguro(string? savePath, string? prefixoSavePath, string relativePath)
+    {
+        try
+        {
+            var relNormalizado = relativePath.Replace('/', Path.DirectorySeparatorChar);
+            if (prefixoSavePath is null || string.IsNullOrWhiteSpace(savePath))
+            {
+                return Path.GetFullPath(relNormalizado);
+            }
+            if (Path.IsPathRooted(relNormalizado))
+            {
+                return null;
+            }
+            var combinado = Path.GetFullPath(Path.Combine(savePath, relNormalizado));
+            return combinado.StartsWith(prefixoSavePath, StringComparison.OrdinalIgnoreCase)
+                ? combinado
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static List<TorrentStatus> ParsearListaTorrents(string json, string hashPadrao = "")
@@ -653,58 +497,8 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
         return lista;
     }
 
-    private static async Task<bool> PortaLocalAcessivelAsync(string url, CancellationToken ct)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
-        {
-            return true;
-        }
-        var host = uri.Host.ToLowerInvariant();
-        if (host is not ("127.0.0.1" or "localhost" or "::1"))
-        {
-            return true;
-        }
-        var porta = uri.Port > 0 ? uri.Port : (uri.Scheme == "https" ? 443 : 80);
-        try
-        {
-            using var tcp = new TcpClient();
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(600);
-            await tcp.ConnectAsync(host, porta, timeoutCts.Token).ConfigureAwait(false);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
     private static long ObterTamanhoDiscoReal(string caminho) =>
         File.Exists(caminho) ? new FileInfo(caminho).Length : 0L;
-
-    private static byte[]? DecodeBase32(string input)
-    {
-        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-        var buffer = 0;
-        var bitsLeft = 0;
-        var output = new List<byte>();
-        foreach (var ch in input.ToUpperInvariant())
-        {
-            var val = alphabet.IndexOf(ch);
-            if (val < 0)
-            {
-                return null;
-            }
-            buffer = (buffer << 5) | val;
-            bitsLeft += 5;
-            if (bitsLeft >= 8)
-            {
-                bitsLeft -= 8;
-                output.Add((byte)((buffer >> bitsLeft) & 0xFF));
-            }
-        }
-        return [.. output];
-    }
 
     private static string GetString(JsonElement el, string prop, string fallback = "") =>
         el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? fallback) : fallback;
@@ -718,17 +512,5 @@ public sealed class QBittorrentWebUiAdapter : IDownloaderPort, IDownloaderDiagno
     private static double GetDouble(JsonElement el, string prop, double fallback) =>
         el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) ? d : fallback;
 
-    public void Dispose()
-    {
-        _authLock.Dispose();
-        if (_ownsHttpClient)
-        {
-            _httpClient.Dispose();
-        }
-    }
-
-    private sealed class QBAuthException(StatusConexaoDownloader codigo, string message) : Exception(message)
-    {
-        public StatusConexaoDownloader Codigo { get; } = codigo;
-    }
+    public void Dispose() => _sessao.Dispose();
 }
