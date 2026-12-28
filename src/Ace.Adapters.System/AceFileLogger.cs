@@ -15,7 +15,11 @@ public sealed class AceFileLogger : IDisposable
         RegexOptions.Compiled);
 
     private static readonly Regex ReSegredoChaveValor = new(
-        @"\b(password|senha|api_key|token)\s*([:=])\s*\S+",
+        """(password|senha|api[_-]?key|token)((?:_\w+)?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|\S+)""",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex ReCabecalhoAutorizacao = new(
+        """\b(authorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?|bearer\s+)[\w.~+/=-]+""",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly UTF8Encoding Utf8SemBom = new(encoderShouldEmitUTF8Identifier: false);
@@ -144,7 +148,8 @@ public sealed class AceFileLogger : IDisposable
     public static string SanitizarSegredos(string texto)
     {
         var semUrlCred = ReCredenciaisUrl.Replace(texto, "://***:***@");
-        return ReSegredoChaveValor.Replace(semUrlCred, "$1$2***");
+        var semCabecalho = ReCabecalhoAutorizacao.Replace(semUrlCred, "$1***");
+        return ReSegredoChaveValor.Replace(semCabecalho, "$1$2***");
     }
 
     public int ExpurgarLogsAntigos(int diasRetencao = DiasRetencaoPadrao, DateTime? referenciaLocal = null)

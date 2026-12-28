@@ -299,6 +299,30 @@ public sealed class TdlAndMpcHcAdapterTests : IDisposable
         Assert.Contains("***", conteudo, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("QBITTORRENT_PASSWORD=abc123X")]
+    [InlineData("ANIMESCHEDULE_API_KEY=abc123X")]
+    [InlineData("QbPassword = abc123X")]
+    [InlineData("AnimescheduleApiKey: abc123X")]
+    [InlineData("{\"password\":\"abc123X\"}")]
+    [InlineData("password=\"frase com abc123X\"")]
+    [InlineData("WebUI\\Password_PBKDF2=\"@ByteArray(abc123X)\"")]
+    [InlineData("Authorization: Bearer abc123X")]
+    [InlineData("Authorization: Basic abc123X")]
+    public void SanitizarSegredos_MascaraFormatosUsadosEmEnvJsonECabecalhos(string linha)
+    {
+        var texto = AceFileLogger.SanitizarSegredos($"12:00:00 [INFO] {linha}");
+        Assert.DoesNotContain("abc123X", texto, StringComparison.Ordinal);
+        Assert.StartsWith("12:00:00 [INFO] ", texto, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("[INFO] Ciclo concluído (promovidos=2, buscados=3).")]
+    [InlineData("[ERRO] Senha recusada pelo qBittorrent em http://127.0.0.1:18080")]
+    [InlineData("[INFO] Tradução usou 1500 tokens: ok")]
+    public void SanitizarSegredos_NaoAlteraLinhasSemSegredo(string linha)
+        => Assert.Equal(linha, AceFileLogger.SanitizarSegredos(linha));
+
     [Fact]
     public void ConfiguracaoSistemaEResultadoPreparacaoQB_OcultamSegredosNoToString()
     {
