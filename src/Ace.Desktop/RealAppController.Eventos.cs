@@ -1,10 +1,12 @@
+using Ace.Desktop.Infra;
 using Ace.Domain;
 using Ace.Ports;
 using Ace.Presentation;
+using Ace.Services;
 
 namespace Ace.Desktop;
 
-/// <summary>Delegação dos métodos de fachada IAppControllerPort para os subcontroladores especializados.</summary>
+/// <summary>Delegação dos métodos de fachada IAppControllerPort, eventos, logs e recarga de integrações.</summary>
 public sealed partial class RealAppController
 {
     public Task<IReadOnlyList<AnimeSeasonCardDto>> CarregarTemporadaCacheAsync(CancellationToken ct = default) => _catalogoCtrl.CarregarTemporadaCacheAsync(ct);
@@ -80,4 +82,106 @@ public sealed partial class RealAppController
     public DiagnosticoAmbienteDto ColetarDiagnosticoAmbiente() => _configCtrl.ColetarDiagnosticoAmbiente();
     public ResultadoLimpezaCacheDevDto LimparCachesTemporadaESinopses() => _configCtrl.LimparCachesTemporadaESinopses();
     public IReadOnlyList<string> ObterLogsRecentes() { lock (_logsLock) { return _logs.ToArray(); } }
+
+    private void RecarregarExtrasIntegracoes(
+        ConfiguracaoSistema cfgAnt,
+        ConfiguracaoSistema novaCfg,
+        IDownloaderPort? novoDl,
+        IPostProcessorPort? novoPp,
+        ReconciliadorBatchLocalService reconciliador,
+        SubstituicaoPtService substituicaoPt,
+        CatalogoWatchlistService catalogoSrv,
+        PipelineEpisodiosService pipeline,
+        SelecaoManualReleaseService selecaoManual)
+    {
+        if (!string.IsNullOrWhiteSpace(novaCfg.LibraryDir))
+        {
+            reconciliador.DefinirLibraryDir(novaCfg.LibraryDir);
+            substituicaoPt.DefinirLibraryDir(novaCfg.LibraryDir);
+        }
+        reconciliador.DefinirTempDownloadsDir(novaCfg.TempDownloadsDir);
+        substituicaoPt.DefinirTempDownloadsDir(novaCfg.TempDownloadsDir);
+        if (novoDl is not null)
+        {
+            reconciliador.DefinirDownloader(novoDl);
+            substituicaoPt.DefinirDownloader(novoDl);
+        }
+        if (novoPp is not null)
+        {
+            reconciliador.DefinirPostProcessor(novoPp);
+        }
+        _fileLogger.DefinirPastaLogs(novaCfg.LogDir);
+
+        var (novoCover, novoMeta, novoIdx) = _factory.RecarregarIntegracoesSeAlteradas(
+            cfgAnt, novaCfg, _coverCache, _anilist, _nyaa);
+        if (novoCover is not null) { _coverCache = novoCover; }
+        if (novoMeta is not null)
+        {
+            var metaAntigo = _anilist;
+            _anilist = novoMeta;
+            catalogoSrv.DefinirMetadata(novoMeta);
+            _catalogoCtrl.DefinirMetadata(novoMeta);
+            AceAdapterFactory.AgendarDescarteSeguro(null, metaAntigo);
+        }
+        if (novoIdx is not null)
+        {
+            var idxAntigo = _nyaa;
+            _nyaa = novoIdx;
+            pipeline.DefinirIndexer(novoIdx);
+            substituicaoPt.DefinirIndexer(novoIdx);
+            selecaoManual.DefinirIndexer(novoIdx);
+            AceAdapterFactory.AgendarDescarteSeguro(null, idxAntigo);
+        }
+    }
+
+    private async Task<bool> AtualizarSaudeQbAsync(CancellationToken ct)
+    {
+        var diag = await GerenciadorQBittorrentService
+            .DiagnosticarDownloaderAlvoAsync(_configCtrl.DownloaderAtivo, _configCtrl.ConfigAtual.QbUrl, ct)
+            .ConfigureAwait(false);
+        _qbDiagCache = diag;
+        _qbOnlineCache = diag.Ok;
+        return diag.Ok;
+    }
+
+    private void NotificarAtualizacao() => EstadoAtualizado?.Invoke();
+
+    private void ProcessarEvento(AppEvent evt)
+    {
+        switch (evt)
+        {
+            case Ace.Services.LogEmitido log: RegistrarLog($"[{log.Nivel}] {log.Mensagem}"); break;
+            case Ace.Services.CicloConcluido ciclo:
+                ciclo.Resumo.TryGetValue("buscados", out var b);
+                ciclo.Resumo.TryGetValue("processados", out var p);
+                CicloConcluido?.Invoke((b, p));
+                NotificarAtualizacao();
+                break;
+            case WatchlistAlterada: NotificarAtualizacao(); break;
+            case EpisodioAtualizado epEvt:
+                var deveNotificar = false;
+                if (epEvt.Episodio.Status == EpisodeStatus.ProntoParaAssistir)
+                {
+                    lock (_notificadosLock) { deveNotificar = _episodiosNotificados.Add(epEvt.Episodio.EpisodeId); }
+                }
+                if (deveNotificar)
+                {
+                    _notification?.Notificar("Episódio pronto para assistir", $"Ep. {epEvt.Episodio.EpisodeNumber:G} pronto na Biblioteca ({epEvt.Episodio.FonteLegenda}).");
+                }
+                NotificarAtualizacao();
+                break;
+        }
+    }
+
+    private void RegistrarLog(string mensagem)
+    {
+        var linha = $"{DateTime.Now:HH:mm:ss} {mensagem}";
+        _fileLogger.RegistrarLinha(linha);
+        lock (_logsLock)
+        {
+            _logs.Add(linha);
+            if (_logs.Count > 400) { _logs.RemoveAt(0); }
+        }
+        LogEmitido?.Invoke(linha);
+    }
 }

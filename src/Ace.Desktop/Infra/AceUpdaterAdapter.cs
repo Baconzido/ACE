@@ -14,19 +14,22 @@ public sealed class AceUpdaterAdapter : IUpdaterPort
     private readonly IToolInstallerPort _installer;
     private readonly string? _diretorioAppOverride;
     private readonly bool? _compiladoOverride;
+    private readonly Func<ConfiguracaoSistema>? _configProvider;
 
     public AceUpdaterAdapter(
         DetectorFerramentas detector,
         GithubReleaseAdapter github,
         IToolInstallerPort installer,
         string? diretorioAppOverride = null,
-        bool? executandoCompiladoOverride = null)
+        bool? executandoCompiladoOverride = null,
+        Func<ConfiguracaoSistema>? configProvider = null)
     {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _github = github ?? throw new ArgumentNullException(nameof(github));
         _installer = installer ?? throw new ArgumentNullException(nameof(installer));
         _diretorioAppOverride = diretorioAppOverride;
         _compiladoOverride = executandoCompiladoOverride;
+        _configProvider = configProvider;
     }
 
     public bool ExecutandoCompilado()
@@ -130,7 +133,7 @@ public sealed class AceUpdaterAdapter : IUpdaterPort
                 VersaoAtual: tagLocal,
                 VersaoDisponivel: disp,
                 Disponivel: disponivel,
-                PodeAutoAtualizar: disponivel && asset is not null,
+                PodeAutoAtualizar: disponivel && asset is not null && !string.IsNullOrEmpty(sha),
                 UrlRelease: rel.HtmlUrl,
                 UrlDownload: asset?.DownloadUrl ?? string.Empty,
                 NomeAsset: asset?.Name ?? string.Empty,
@@ -204,10 +207,7 @@ public sealed class AceUpdaterAdapter : IUpdaterPort
     }
 
     public bool AplicarAtualizacaoAce(PlanoAplicacaoAtualizacao plano)
-    {
-        var ps1 = OnedirUpdateHelper.GerarScriptSubstituicaoPs1(plano, Environment.ProcessId);
-        return OnedirUpdateHelper.DispararScriptSubstituicao(ps1);
-    }
+        => OnedirUpdateHelper.ExecutarPlanoAtualizacao(plano, Environment.ProcessId, _configProvider?.Invoke());
 
     public Task<string> AtualizarTradutorAsync(
         Action<double, string>? aoProgredir = null,

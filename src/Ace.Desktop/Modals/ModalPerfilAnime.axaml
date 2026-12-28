@@ -87,6 +87,8 @@
           <TextBlock Text="Aliases Customizados para Busca (separados por vírgula)" FontSize="12" Foreground="{DynamicResource AceTextSecondary}" />
           <TextBox Name="TxtAliasesCsv" PlaceholderText="Título alternativo 1, Título alternativo 2" />
         </StackPanel>
+
+        <TextBlock Name="TxtErroPerfil" FontSize="12" Foreground="{DynamicResource AceAccentRed}" IsVisible="False" TextWrapping="Wrap" />
       </StackPanel>
     </ScrollViewer>
   </DockPanel>

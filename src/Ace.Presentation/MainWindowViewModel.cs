@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Ace.Domain;
 using Ace.Ports;
 using Ace.Presentation.ViewModels;
@@ -5,10 +6,14 @@ using Ace.Presentation.ViewModels;
 namespace Ace.Presentation;
 
 /// <summary>ViewModel coordenador principal Zero-GUI compondo Grade, Watchlist e Rodapé.</summary>
-public sealed partial class MainWindowViewModel : ViewModelBase
+public sealed partial class MainWindowViewModel : ViewModelBase, IDisposable
 {
     private readonly IAppControllerPort _controller;
     private readonly IInterfaceGraficaPort _gui;
+    private readonly Lock _sinopseCtsLock = new();
+    private CancellationTokenSource? _sinopsesCts;
+    private int _operacoesOcupadas;
+    private bool _disposed;
     private string _abaAtiva = "grade";
     private string _temaAtual;
     private ThemePalette _paletaAtual;
@@ -17,11 +22,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     private ResultadoVerificacaoAtualizacao? _atualizacaoDisponivel;
     private long _syncSeq;
 
-    public MainWindowViewModel(IAppControllerPort controller, IInterfaceGraficaPort gui, bool modoMock = false)
+    public MainWindowViewModel(
+        IAppControllerPort controller,
+        IInterfaceGraficaPort gui,
+        bool modoMock = false,
+        TimeProvider? timeProvider = null)
     {
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         _gui = gui ?? throw new ArgumentNullException(nameof(gui));
         ModoMock = modoMock;
+        Grade = new GradeSemanalViewModel(timeProvider);
 
         _temaAtual = ThemeTokens.ResolverChaveTema(controller.ObterTemaAtual());
         _paletaAtual = ThemeTokens.ObterPaleta(_temaAtual);
@@ -31,16 +41,16 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         Watchlist.DefinirDevMode(DevMode);
         Rodape.DefinirLogs(controller.ObterLogsRecentes());
 
-        Grade.PropertyChanged += (_, _) => RepassarSubViewModel(nameof(GradeFiltrada), nameof(ContagemGradeTexto), nameof(DiaSelecionado));
-        Watchlist.PropertyChanged += (_, _) => RepassarSubViewModel(nameof(WatchlistFiltrada), nameof(EstadoVazioWatchlist));
-        Rodape.PropertyChanged += (_, _) => RepassarSubViewModel(nameof(Logs), nameof(MensagemStatus), nameof(Ocupado));
+        Grade.PropertyChanged += OnGradePropertyChanged;
+        Watchlist.PropertyChanged += OnWatchlistPropertyChanged;
+        Rodape.PropertyChanged += OnRodapePropertyChanged;
 
-        _controller.LogEmitido += linha => _gui.Dispatch(() => Rodape.RegistrarLinha(linha));
-        _controller.CicloConcluido += resumo => _gui.Dispatch(() => Rodape.RegistrarCicloConcluido(resumo.Buscados, resumo.Processados));
-        _controller.EstadoAtualizado += () => _gui.Dispatch(RecarregarSnapshot);
+        _controller.LogEmitido += OnControllerLogEmitido;
+        _controller.CicloConcluido += OnControllerCicloConcluido;
+        _controller.EstadoAtualizado += OnControllerEstadoAtualizado;
     }
 
-    public GradeSemanalViewModel Grade { get; } = new();
+    public GradeSemanalViewModel Grade { get; }
     public WatchlistViewModel Watchlist { get; } = new();
     public RodapeConsoleViewModel Rodape { get; } = new();
     public IAppControllerPort Controller => _controller;
@@ -78,27 +88,33 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     public string ContagemGradeTexto => Grade.ContagemTexto;
     public IReadOnlyList<TrackedAnimeDto> WatchlistFiltrada => Watchlist.Filtrada;
     public EstadoVazioWatchlistVm EstadoVazioWatchlist => Watchlist.EstadoVazio;
-    public IReadOnlyList<string> Logs => Rodape.Logs;
+    public IReadOnlyList<string> Logs => Rodape.LogsVisiveis;
     public bool Ocupado => Rodape.Ocupado;
     public string MensagemStatus => Rodape.MensagemStatus;
+    public string StatusCicloTexto => Rodape.StatusCicloTexto;
+    public bool ConsoleExpandido => Rodape.ConsoleExpandido;
+    public bool InicializacaoInicialConcluida => _controller.InicializacaoInicialConcluida;
 
     public async Task InicializarAsync(CancellationToken ct = default)
     {
-        _gui.Dispatch(() => Rodape.Ocupado = true);
+        using var escopo = IniciarOperacaoOcupada();
         try
         {
             _controller.Iniciar();
             var cache = await _controller.CarregarTemporadaCacheAsync(ct).ConfigureAwait(false);
+            AnimeSeasonCardDto[] visiveis = [];
             _gui.Dispatch(() =>
             {
                 Grade.DefinirDadosBrutos(cache, selecionarDiaInicial: true);
+                visiveis = Grade.Filtrada.ToArray();
                 RecarregarSnapshot();
             });
             if (cache.Count == 0 && !ModoMock) { await SincronizarTemporadaAsync(ct).ConfigureAwait(false); }
-            else if (_controller.ObterConfiguracaoAtual().AutoTranslateSynopses && cache.Count > 0) { _ = TraduzirSinopsesVisiveisEmSegundoPlanoAsync(ct); }
+            else if (_controller.ObterConfiguracaoAtual().AutoTranslateSynopses && visiveis.Length > 0) { DispararTraducaoSinopsesEmSegundoPlano(visiveis, ct); }
             if (!ModoMock && _controller.ObterConfiguracaoAtual().VerificarAtualizacoesAuto) { _ = VerificarAtualizacaoSilenciosaAsync(ct); }
         }
-        finally { _gui.Dispatch(() => Rodape.Ocupado = false); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { _gui.Dispatch(() => Rodape.MensagemStatus = $"Falha ao inicializar: {ex.Message}"); }
     }
 
     public void RecarregarSnapshot()
@@ -117,7 +133,83 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         RaisePropertyChanged(nameof(InicializacaoInicialConcluida));
     }
 
-    public bool InicializacaoInicialConcluida => _controller.InicializacaoInicialConcluida;
+    public void Dispose()
+    {
+        if (_disposed) { return; }
+        _disposed = true;
+        _controller.LogEmitido -= OnControllerLogEmitido;
+        _controller.CicloConcluido -= OnControllerCicloConcluido;
+        _controller.EstadoAtualizado -= OnControllerEstadoAtualizado;
+        Grade.PropertyChanged -= OnGradePropertyChanged;
+        Watchlist.PropertyChanged -= OnWatchlistPropertyChanged;
+        Rodape.PropertyChanged -= OnRodapePropertyChanged;
+        lock (_sinopseCtsLock) { _sinopsesCts?.Cancel(); _sinopsesCts?.Dispose(); _sinopsesCts = null; }
+    }
+
+    private void OnControllerLogEmitido(string linha) { if (!_disposed) { _gui.Dispatch(() => Rodape.RegistrarLinha(linha)); } }
+    private void OnControllerCicloConcluido((int Buscados, int Processados) resumo) { if (!_disposed) { _gui.Dispatch(() => Rodape.RegistrarCicloConcluido(resumo.Buscados, resumo.Processados)); } }
+    private void OnControllerEstadoAtualizado() { if (!_disposed) { _gui.Dispatch(RecarregarSnapshot); } }
+
+    private void OnGradePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case null or "": RepassarSubViewModel(nameof(GradeFiltrada), nameof(ContagemGradeTexto), nameof(DiaSelecionado)); break;
+            case nameof(GradeSemanalViewModel.Filtrada): RaisePropertyChanged(nameof(GradeFiltrada)); break;
+            case nameof(GradeSemanalViewModel.ContagemTexto): RaisePropertyChanged(nameof(ContagemGradeTexto)); break;
+            case nameof(GradeSemanalViewModel.DiaSelecionado): RaisePropertyChanged(nameof(DiaSelecionado)); break;
+            case nameof(GradeSemanalViewModel.TextoBusca): RaisePropertyChanged(nameof(TextoBuscaGrade)); break;
+            case nameof(GradeSemanalViewModel.OcultarNaWatchlist): RaisePropertyChanged(nameof(OcultarNaWatchlist)); break;
+            case nameof(GradeSemanalViewModel.Ordenacao): RaisePropertyChanged(nameof(OrdenacaoGrade)); break;
+        }
+    }
+
+    private void OnWatchlistPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case null or "": RepassarSubViewModel(nameof(WatchlistFiltrada), nameof(EstadoVazioWatchlist)); break;
+            case nameof(WatchlistViewModel.Filtrada): RaisePropertyChanged(nameof(WatchlistFiltrada)); break;
+            case nameof(WatchlistViewModel.EstadoVazio): RaisePropertyChanged(nameof(EstadoVazioWatchlist)); break;
+            case nameof(WatchlistViewModel.TextoBusca): RaisePropertyChanged(nameof(TextoBuscaWatchlist)); break;
+            case nameof(WatchlistViewModel.ExibirAssistidos): RaisePropertyChanged(nameof(ExibirAssistidos)); break;
+        }
+    }
+
+    private void OnRodapePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case null or "": RepassarSubViewModel(nameof(Logs), nameof(MensagemStatus), nameof(Ocupado), nameof(StatusCicloTexto), nameof(ConsoleExpandido)); break;
+            case nameof(RodapeConsoleViewModel.LogsVisiveis): RaisePropertyChanged(nameof(Logs)); break;
+            case nameof(RodapeConsoleViewModel.MensagemStatus): RaisePropertyChanged(nameof(MensagemStatus)); break;
+            case nameof(RodapeConsoleViewModel.Ocupado): RaisePropertyChanged(nameof(Ocupado)); break;
+            case nameof(RodapeConsoleViewModel.StatusCicloTexto): RaisePropertyChanged(nameof(StatusCicloTexto)); break;
+            case nameof(RodapeConsoleViewModel.ConsoleExpandido): RaisePropertyChanged(nameof(ConsoleExpandido)); break;
+        }
+    }
 
     private void RepassarSubViewModel(params string[] nomes) { foreach (var n in nomes) { RaisePropertyChanged(n); } }
+
+    private IDisposable IniciarOperacaoOcupada(string? mensagemInicial = null)
+    {
+        var ativos = Interlocked.Increment(ref _operacoesOcupadas);
+        _gui.Dispatch(() =>
+        {
+            if (ativos > 0) { Rodape.Ocupado = true; }
+            if (mensagemInicial is not null) { Rodape.MensagemStatus = mensagemInicial; }
+        });
+        return new EscopoOperacaoOcupada(this);
+    }
+
+    private sealed class EscopoOperacaoOcupada(MainWindowViewModel vm) : IDisposable
+    {
+        private int _liberado;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _liberado, 1) != 0) { return; }
+            var restantes = Interlocked.Decrement(ref vm._operacoesOcupadas);
+            if (restantes <= 0) { vm._gui.Dispatch(() => vm.Rodape.Ocupado = false); }
+        }
+    }
 }

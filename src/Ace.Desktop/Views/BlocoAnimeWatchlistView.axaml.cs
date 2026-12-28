@@ -1,3 +1,4 @@
+using Ace.Desktop.Infra;
 using Ace.Desktop.Modals;
 using Ace.Presentation;
 using Avalonia.Automation;
@@ -21,25 +22,51 @@ public sealed partial class BlocoAnimeWatchlistView : UserControl
 
     private WatchlistView? ObterWatchlistView() => this.FindAncestorOfType<WatchlistView>();
 
-    private void AtualizarBloco()
+    public int? AnilistIdAtual => _anime?.AnilistId;
+
+    public void AplicarAtualizacaoInPlace(TrackedAnimeDto anime, string modo, bool exibirAssistidos)
     {
-        if (DataContext is not TrackedAnimeDto anime) { return; }
+        _anime = anime;
+        AtualizarCabecalho(anime);
+        if (anime.IsCollapsed)
+        {
+            ListaEpisodios.IsVisible = false;
+            ListaEpisodios.ItemsSource = Array.Empty<EpisodeViewDto>();
+            BtnAlternarVerTodos.IsVisible = false;
+            return;
+        }
+
+        var expandido = ObterWatchlistView()?.EhBlocoExpandido(anime.AnilistId) == true;
+        var plano = WatchlistState.CompactarEpisodios(anime.Episodes, exibirAssistidos, modo, expandido);
+        var porEpId = plano.EpisodiosVisiveis.ToDictionary(e => e.EpisodeId, StringComparer.Ordinal);
+        var cards = ListaEpisodios.GetVisualDescendants().OfType<CardEpisodioView>().ToList();
+        var idsVisiveisIguais = cards.Count == plano.EpisodiosVisiveis.Count
+            && cards.All(c => c.EpisodeIdAtual is not null && porEpId.ContainsKey(c.EpisodeIdAtual));
+
+        if (idsVisiveisIguais)
+        {
+            foreach (var card in cards)
+            {
+                if (card.EpisodeIdAtual is { } epId && porEpId.TryGetValue(epId, out var epDto))
+                {
+                    card.AplicarAtualizacaoInPlace(epDto);
+                }
+            }
+            AtualizarBotaoVerTodos(anime, modo, exibirAssistidos, expandido);
+            return;
+        }
+
+        AtualizarBloco(anime);
+    }
+
+    private void AtualizarBloco(TrackedAnimeDto? overrideDto = null)
+    {
+        if ((overrideDto ?? DataContext as TrackedAnimeDto) is not { } anime) { return; }
         _anime = anime;
         var host = ObterWatchlistView();
         var vm = host?.ViewModel;
 
-        TxtTituloAnime.Text = anime.CanonicalTitle;
-        TxtDevId.IsVisible = anime.ShowDevMetadata;
-        TxtDevId.Text = anime.SubtituloDevTexto;
-        TxtChipsPerfil.Text = WatchlistResumoPresenter.FormatarChipsPerfil(anime.Profile, anime.ModoDownloadLabel);
-        TxtResumoAnime.Text = WatchlistResumoPresenter.FormatarResumoBloco(anime)
-            .Replace(" GB", "\u00A0GB")
-            .Replace(" MB", "\u00A0MB")
-            .Replace(" KB", "\u00A0KB");
-        BtnRecolher.Content = anime.BotaoRecolherTexto;
-        BtnLimparAssistidosObra.IsVisible = anime.TemAssistidosParaLimpar;
-        TxtLimparAssistidosObra.Text = anime.BotaoLimparAssistidosTexto;
-        AutomationProperties.SetName(BtnLimparAssistidosObra, anime.BotaoLimparAssistidosTexto);
+        AtualizarCabecalho(anime);
 
         if (anime.IsCollapsed)
         {
@@ -56,7 +83,27 @@ public sealed partial class BlocoAnimeWatchlistView : UserControl
 
         ListaEpisodios.IsVisible = true;
         ListaEpisodios.ItemsSource = plano.EpisodiosVisiveis;
+        AtualizarBotaoVerTodos(anime, modo, exibirAssistidos, expandido);
+    }
 
+    private void AtualizarCabecalho(TrackedAnimeDto anime)
+    {
+        TxtTituloAnime.Text = anime.CanonicalTitle;
+        TxtDevId.IsVisible = anime.ShowDevMetadata;
+        TxtDevId.Text = anime.SubtituloDevTexto;
+        TxtChipsPerfil.Text = WatchlistResumoPresenter.FormatarChipsPerfil(anime.Profile, anime.ModoDownloadLabel);
+        TxtResumoAnime.Text = WatchlistResumoPresenter.FormatarResumoBloco(anime)
+            .Replace(" GB", "\u00A0GB")
+            .Replace(" MB", "\u00A0MB")
+            .Replace(" KB", "\u00A0KB");
+        BtnRecolher.Content = anime.BotaoRecolherTexto;
+        BtnLimparAssistidosObra.IsVisible = anime.TemAssistidosParaLimpar;
+        TxtLimparAssistidosObra.Text = anime.BotaoLimparAssistidosTexto;
+        AutomationProperties.SetName(BtnLimparAssistidosObra, anime.BotaoLimparAssistidosTexto);
+    }
+
+    private void AtualizarBotaoVerTodos(TrackedAnimeDto anime, string modo, bool exibirAssistidos, bool expandido)
+    {
         var totalBase = anime.Episodes.Count(e =>
             WatchlistState.EpisodioPertenceAoModo(e, modo) && (exibirAssistidos || modo != WatchlistState.ModoTodos || !e.IsWatched));
         var mostrarBotao = modo == WatchlistState.ModoTodos && totalBase > 4;
@@ -92,7 +139,7 @@ public sealed partial class BlocoAnimeWatchlistView : UserControl
         if (vm is not null && _anime is not null) { vm.AlternarRecolhimentoAnime(_anime.AnilistId); }
     }
 
-    private async void OnEditarPerfilClick(object? sender, RoutedEventArgs e)
+    private void OnEditarPerfilClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         var vm = ObterWatchlistView()?.ViewModel;
         if (vm is null || _anime is null) { return; }
@@ -100,7 +147,7 @@ public sealed partial class BlocoAnimeWatchlistView : UserControl
         var modal = new ModalPerfilAnime(vm, _anime, owner);
         if (owner is not null) { await modal.ShowDialog(owner).ConfigureAwait(true); }
         else { modal.Show(); }
-    }
+    }, msg => { if (ObterWatchlistView()?.ViewModel is { } vm) { vm.Rodape.MensagemStatus = $"Falha ao abrir perfil: {msg}"; } });
 
     private void OnLimparAssistidosObraClick(object? sender, RoutedEventArgs e)
     {

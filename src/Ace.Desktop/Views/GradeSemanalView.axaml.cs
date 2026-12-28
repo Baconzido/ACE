@@ -1,23 +1,20 @@
-using Ace.Desktop.Infra;
-using Ace.Desktop.Modals;
 using Ace.Domain;
 using Ace.Presentation;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Input;
-using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
 
 namespace Ace.Desktop.Views;
 
-/// <summary>Painel da Grade Semanal em grade de 2 colunas com filtros, debounce, paginação e estado vazio.</summary>
+/// <summary>Painel da Grade Semanal em grade de 2 colunas com diff leve, filtros, debounce e paginação.</summary>
 public sealed partial class GradeSemanalView : UserControl
 {
     private readonly List<Button> _botoesDias = [];
     private readonly IReadOnlyList<int> _anos = ProfileOptions.ObterAnosTemporada();
     private readonly DispatcherTimer _debounceBusca;
     private MainWindowViewModel? _vm;
+    private string _assinaturaUltimaGrade = string.Empty;
     private bool _atualizando;
     private bool _restaurandoBusca;
 
@@ -82,8 +79,9 @@ public sealed partial class GradeSemanalView : UserControl
 
     public void Sincronizar(MainWindowViewModel vm)
     {
+        var itens = vm.GradeFiltrada;
         TxtContagemGrade.Text = AnimeCardPresenter.FormatarEscopo(
-            vm.GradeFiltrada.Count,
+            itens.Count,
             vm.Grade.TotalFiltrados,
             vm.Grade.TotalBruto,
             vm.DiaSelecionado,
@@ -91,10 +89,17 @@ public sealed partial class GradeSemanalView : UserControl
             vm.Grade.EstacaoSelecionada,
             vm.Grade.AnoSelecionado);
 
-        var vazio = vm.GradeFiltrada.Count == 0 && !vm.Ocupado;
+        var vazio = itens.Count == 0 && !vm.Ocupado;
         PainelEstadoVazioGrade.IsVisible = vazio;
         ScrollGrade.IsVisible = !vazio;
-        ListaGrade.ItemsSource = vm.GradeFiltrada;
+
+        var assinatura = GerarAssinaturaGrade(vm, itens);
+        if (!string.Equals(assinatura, _assinaturaUltimaGrade, StringComparison.Ordinal))
+        {
+            _assinaturaUltimaGrade = assinatura;
+            ListaGrade.ItemsSource = itens;
+        }
+
         BtnCarregarMais.IsVisible = vm.Grade.TemMaisParaCarregar;
         BtnCarregarMais.Content = vm.Grade.BotaoCarregarMaisTexto;
         BtnLimparBuscaGrade.IsVisible = !string.IsNullOrEmpty(TxtBuscaGrade.Text);
@@ -121,115 +126,10 @@ public sealed partial class GradeSemanalView : UserControl
         if (_vm is not null) { _vm.TextoBuscaGrade = string.Empty; }
     }
 
-    private void OnOrdenacaoGradeChanged(object? sender, SelectionChangedEventArgs e)
+    private static string GerarAssinaturaGrade(MainWindowViewModel vm, IReadOnlyList<AnimeSeasonCardDto> itens)
     {
-        if (_atualizando || _vm is null || ComboOrdenacaoGrade.SelectedIndex < 0) { return; }
-        var opcoes = SeasonGridState.OpcoesOrdenacao;
-        if (ComboOrdenacaoGrade.SelectedIndex < opcoes.Count) { _vm.OrdenacaoGrade = opcoes[ComboOrdenacaoGrade.SelectedIndex].Chave; }
-    }
-
-    private void OnBuscaGradeTextChanged(object? sender, TextChangedEventArgs e)
-    {
-        if (_restaurandoBusca) { return; }
-        var texto = TxtBuscaGrade.Text ?? string.Empty;
-        BtnLimparBuscaGrade.IsVisible = !string.IsNullOrEmpty(texto);
-        _debounceBusca.Stop();
-        _debounceBusca.Interval = TimeSpan.FromMilliseconds(
-            EasterEggSearchDetector.EhGatilhoDoom(texto) ? EasterEggSearchDetector.AtrasoConfirmacaoDebounceMs : 200);
-        _debounceBusca.Start();
-    }
-
-    private void OnBuscaGradeKeyDown(object? sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter || !EasterEggSearchDetector.EhGatilhoDoom(TxtBuscaGrade.Text)) { return; }
-        e.Handled = true;
-        _debounceBusca.Stop();
-        _ = AbrirEasterEggAsync(TxtBuscaGrade.Text);
-    }
-
-    private Task AbrirEasterEggAsync(string? texto)
-        => DoomEasterEggNavigator.TentarAbrirSeGatilhoAsync(texto, _vm, this, TxtBuscaGrade, RestaurarFiltroAnterior);
-
-    private void RestaurarFiltroAnterior()
-    {
-        _restaurandoBusca = true;
-        try
-        {
-            var anterior = _vm?.TextoBuscaGrade ?? string.Empty;
-            TxtBuscaGrade.Text = anterior;
-            BtnLimparBuscaGrade.IsVisible = !string.IsNullOrEmpty(anterior);
-        }
-        finally { _restaurandoBusca = false; }
-    }
-
-    private void OnLimparBuscaGradeClick(object? sender, RoutedEventArgs e) => LimparBusca();
-
-    private void OnLimparFiltrosGradeClick(object? sender, RoutedEventArgs e)
-    {
-        LimparBusca();
-        if (_vm is not null)
-        {
-            ChkOcultarWatchlist.IsChecked = false;
-            _vm.OcultarNaWatchlist = false;
-            _vm.DiaSelecionado = SeasonGridState.DiaTodosIndex;
-        }
-    }
-
-    private void OnOcultarWatchlistChanged(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not null) { _vm.OcultarNaWatchlist = ChkOcultarWatchlist.IsChecked == true; }
-    }
-
-    private void OnTemporadaComboChanged(object? sender, SelectionChangedEventArgs e)
-    {
-        if (_atualizando || _vm is null) { return; }
-        DispararSelecaoTemporada(forcarRede: false);
-    }
-
-    private void OnAtualizarTemporadaClick(object? sender, RoutedEventArgs e)
-        => DispararSelecaoTemporada(forcarRede: true);
-
-    private void DispararSelecaoTemporada(bool forcarRede)
-    {
-        if (_vm is null) { return; }
-        var idxEst = Math.Clamp(ComboTrimestre.SelectedIndex, 0, ProfileOptions.EstacoesTrimestrePt.Count - 1);
-        var est = ProfileOptions.EstacoesTrimestrePt[idxEst].Chave;
-        var ano = ComboAno.SelectedItem is int a ? a : _vm.Grade.AnoSelecionado;
-        _ = _vm.SelecionarTemporadaAsync(est, ano, forcarRede);
-    }
-
-    private void OnCarregarMaisClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is null) { return; }
-        _vm.Grade.CarregarMais();
-        if (_vm.Controller.ObterConfiguracaoAtual().AutoTranslateSynopses)
-        {
-            _ = _vm.TraduzirSinopsesVisiveisEmSegundoPlanoAsync();
-        }
-    }
-
-    private void OnSinopseClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is not null && sender is Button { DataContext: AnimeSeasonCardDto card }) { _ = _vm.ExpandirOuTraduzirSinopseAsync(card.AnilistId); }
-    }
-
-    private async void OnAcompanharClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is null || sender is not Button { DataContext: AnimeSeasonCardDto card }) { return; }
-        var owner = TopLevel.GetTopLevel(this) as Window;
-        var modal = new ModalConfigurarAcompanhamento(_vm, card, owner);
-        if (owner is not null) { await modal.ShowDialog(owner).ConfigureAwait(true); }
-        else { modal.Show(); }
-    }
-
-    private async void OnEditarPerfilCardClick(object? sender, RoutedEventArgs e)
-    {
-        if (_vm is null || sender is not Button { DataContext: AnimeSeasonCardDto card }) { return; }
-        var tracked = _vm.Controller.ListarWatchlistSnapshot().FirstOrDefault(w => w.AnilistId == card.AnilistId)
-            ?? new TrackedAnimeDto(card.AnilistId, card.Title, new SearchProfile(), card.CoverLocalPath, [], 0, card.TotalEpisodes ?? 0, "Padrão", card.CoverUrl);
-        var owner = TopLevel.GetTopLevel(this) as Window;
-        var modal = new ModalPerfilAnime(_vm, tracked, owner);
-        if (owner is not null) { await modal.ShowDialog(owner).ConfigureAwait(true); }
-        else { modal.Show(); }
+        var partes = itens.Select(c =>
+            $"{c.AnilistId}:{(c.IsTracked ? 1 : 0)}:{(c.SynopsisExpanded ? 1 : 0)}:{(string.IsNullOrWhiteSpace(c.CoverLocalPath) ? 0 : 1)}:{c.TranslatedSynopsis?.Length ?? 0}:{c.NextEpisodeNumber ?? 0}:{(c.IsDelayed ? 1 : 0)}:{(c.ShowDevMetadata ? 1 : 0)}");
+        return $"{vm.Grade.EstacaoSelecionada}|{vm.Grade.AnoSelecionado}|{vm.DiaSelecionado}|{vm.TextoBuscaGrade}|{vm.OrdenacaoGrade}|{vm.OcultarNaWatchlist}|{vm.TemaAtual}|{string.Join('|', partes)}";
     }
 }

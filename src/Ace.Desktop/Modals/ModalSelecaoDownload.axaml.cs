@@ -1,3 +1,4 @@
+using Ace.Desktop.Infra;
 using Ace.Domain;
 using Ace.Presentation;
 using Avalonia.Controls;
@@ -54,10 +55,10 @@ public sealed partial class ModalSelecaoDownload : Window
         }
     }
 
-    private async void OnRecarregarClick(object? sender, RoutedEventArgs e)
-        => await CarregarCandidatosAsync().ConfigureAwait(true);
+    private void OnRecarregarClick(object? sender, RoutedEventArgs e)
+        => UiAsyncGuard.FireAndForget(CarregarCandidatosAsync, msg => TxtStatusBusca.Text = $"Falha ao listar releases: {msg}");
 
-    private async void OnBaixarCandidatoClick(object? sender, RoutedEventArgs e)
+    private void OnBaixarCandidatoClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         if (sender is not Button btn || btn.DataContext is not ReleaseCandidateItemDto item) { return; }
         btn.IsEnabled = false;
@@ -72,7 +73,7 @@ public sealed partial class ModalSelecaoDownload : Window
             TxtStatusBusca.Text = $"Erro ao enfileirar: {ex.Message}";
             btn.IsEnabled = true;
         }
-    }
+    }, msg => TxtStatusBusca.Text = $"Erro ao enfileirar: {msg}");
 
     private void OnFecharClick(object? sender, RoutedEventArgs e) => Close();
 }

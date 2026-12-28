@@ -71,7 +71,7 @@ public sealed class Bloco6COnboardingAndDevModeTests
     [Fact]
     public async Task DevMode_DeveOcultarLogsInfoDebugMetadadosEAcoesTecnicasAoVivo()
     {
-        var ctrl = new MockAppController();
+        var ctrl = new MockAppController(devModeInicial: true);
         var vm = new MainWindowViewModel(ctrl, new FakeGui(), modoMock: true);
         await vm.InicializarAsync();
 
@@ -126,5 +126,27 @@ public sealed class Bloco6COnboardingAndDevModeTests
         Assert.True(prepOk);
         var limpeza = ctrl.LimparCachesTemporadaESinopses();
         Assert.True(limpeza.ArquivosTemporadaRemovidos > 0);
+    }
+
+    [Fact]
+    public void DevModeDesativado_NaoVazaDebugEmMensagemStatusLogsOuSelecaoManualFutura()
+    {
+        var ctrl = new MockAppController();
+        var vm = new MainWindowViewModel(ctrl, new FakeGui(), modoMock: true);
+        vm.Rodape.MensagemStatus = "Pronto";
+
+        vm.Rodape.RegistrarLinha("[DEBUG] stack interno");
+        vm.Rodape.RegistrarLinha("[DEV] token interno");
+        vm.Rodape.RegistrarLinha("[INFO] detalhe tecnico");
+
+        Assert.Equal("Pronto", vm.MensagemStatus);
+        Assert.DoesNotContain(vm.Logs, l => l.Contains("[DEBUG]") || l.Contains("[DEV]") || l.Contains("[INFO]"));
+
+        var paleta = ThemeTokens.ObterPaleta("escuro");
+        var epFuturo = new EpisodeViewDto(
+            "ep-fut", 1, "Anime", 5, EpisodeUiStatus.Aguardando, 0, 0, 0, false,
+            "Amanhã", "INDEFINIDA", LiberadoParaBusca: false, ShowDevMetadata: false);
+        Assert.False(EpisodeCardPresenter.Apresentar(epFuturo, paleta).MostrarSelecaoManual);
+        Assert.True(EpisodeCardPresenter.Apresentar(epFuturo with { ShowDevMetadata = true }, paleta).MostrarSelecaoManual);
     }
 }

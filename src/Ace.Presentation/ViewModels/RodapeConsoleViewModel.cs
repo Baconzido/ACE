@@ -75,8 +75,18 @@ public sealed class RodapeConsoleViewModel : ViewModelBase
             _linhas.RemoveAt(0);
         }
         Logs = _linhas.ToArray();
-        AtualizarLogsVisiveis();
-        MensagemStatus = _devMode ? linha : LimparPrefixosTecnicos(linha);
+        if (_devMode)
+        {
+            LogsVisiveis = _logs;
+            MensagemStatus = linha;
+            return;
+        }
+        if (EhLinhaTecnica(linha))
+        {
+            return;
+        }
+        LogsVisiveis = _linhas.Where(l => !EhLinhaTecnica(l)).ToArray();
+        MensagemStatus = LimparPrefixosTecnicos(linha);
     }
 
     public void LimparConsole()

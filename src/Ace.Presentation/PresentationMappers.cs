@@ -27,14 +27,17 @@ public static class PresentationMappers
         TorrentStatus? torrentStatus = null,
         bool devMode = false,
         bool emBatch = false,
-        long fileSizeBytes = 0)
+        long fileSizeBytes = 0,
+        TimeProvider? timeProvider = null)
     {
+        var tp = timeProvider ?? TimeProvider.System;
+        var agoraUtc = tp.GetUtcNow();
         var uiStatus = ConverterStatusDominioParaUi(ep.Status);
         var playbackRatio = Formatadores.CalcularPlaybackRatio(ep.PlaybackPositionMs, ep.DurationMs);
         long dlPercent = torrentStatus is not null
             ? (long)Math.Clamp(Math.Round(torrentStatus.Progress * 100.0), 0, 100)
             : (uiStatus == EpisodeUiStatus.Baixando ? 0 : 100);
-        var liberado = Formatadores.EpisodioLiberadoParaBusca(ep.AiringAtUtc);
+        var liberado = Formatadores.EpisodioLiberadoParaBusca(ep.AiringAtUtc, agoraUtc);
 
         return new EpisodeViewDto(
             EpisodeId: ep.EpisodeId,
@@ -46,7 +49,7 @@ public static class PresentationMappers
             PlaybackPositionMs: ep.PlaybackPositionMs,
             DurationMs: ep.DurationMs,
             IsWatched: ep.IsWatched,
-            AiringAtDisplay: FormatarDataCurta(ep.AiringAtUtc),
+            AiringAtDisplay: FormatarDataCurta(ep.AiringAtUtc, tp),
             FonteLegenda: ep.FonteLegenda,
             ErrorMessage: ep.ErrorMessage,
             ProcessedFilePath: ep.ProcessedFilePath,
@@ -69,7 +72,8 @@ public static class PresentationMappers
         long diskBytes = 0,
         long watchedBytes = 0,
         bool isCollapsed = false,
-        bool devMode = false)
+        bool devMode = false,
+        TimeProvider? timeProvider = null)
     {
         var hashesBatch = episodios
             .Where(e => !string.IsNullOrWhiteSpace(e.TorrentHash))
@@ -83,12 +87,15 @@ public static class PresentationMappers
             .Select(e =>
             {
                 TorrentStatus? tStatus = null;
-                if (progressos is not null && !string.IsNullOrWhiteSpace(e.TorrentHash))
+                var hashProgresso = e.EmSubstituicao && !string.IsNullOrWhiteSpace(e.SubstituicaoTorrentHash)
+                    ? e.SubstituicaoTorrentHash.Trim()
+                    : e.TorrentHash?.Trim();
+                if (progressos is not null && !string.IsNullOrWhiteSpace(hashProgresso))
                 {
-                    progressos.TryGetValue(e.TorrentHash.Trim(), out tStatus);
+                    progressos.TryGetValue(hashProgresso, out tStatus);
                 }
                 var emBatch = !string.IsNullOrWhiteSpace(e.TorrentHash) && hashesBatch.Contains(e.TorrentHash.Trim());
-                return ConverterEpisodioParaDto(e, media.AnilistId, media.CanonicalTitle, tStatus, devMode, emBatch);
+                return ConverterEpisodioParaDto(e, media.AnilistId, media.CanonicalTitle, tStatus, devMode, emBatch, 0, timeProvider);
             })
             .ToArray();
 
@@ -173,13 +180,13 @@ public static class PresentationMappers
         return new SidebarCountersDto(totalGrade, animes.Count, emAndamento, downloads);
     }
 
-    private static string FormatarDataCurta(string? isoUtc)
+    private static string FormatarDataCurta(string? isoUtc, TimeProvider timeProvider)
     {
         if (string.IsNullOrWhiteSpace(isoUtc) || !DateTimeOffset.TryParse(isoUtc, out var dt))
         {
             return "Data indefinida";
         }
-        var local = dt.ToLocalTime();
+        var local = TimeZoneInfo.ConvertTime(dt.ToUniversalTime(), timeProvider.LocalTimeZone);
         var dia = DiasSemanaCurtos[(int)local.DayOfWeek];
         return $"{dia} {local:dd/MM HH:mm}";
     }

@@ -1,3 +1,4 @@
+using Ace.Desktop.Infra;
 using Ace.Presentation.ViewModels;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
@@ -56,18 +57,14 @@ public sealed partial class AbaConfigArmazenamentoView : UserControl
         Sincronizar();
     }
 
-    private async void OnAtualizarDiagnosticoClick(object? sender, RoutedEventArgs e)
-        => await AtualizarAsync().ConfigureAwait(true);
-
-    private void OnAbrirBibliotecaClick(object? sender, RoutedEventArgs e)
-        => _vm?.Armazenamento.AbrirPastaBiblioteca();
-
-    private async void OnOtimizarHardlinksClick(object? sender, RoutedEventArgs e)
+    private void OnAtualizarDiagnosticoClick(object? sender, RoutedEventArgs e) => ExecutarAcao(AtualizarAsync);
+    private void OnAbrirBibliotecaClick(object? sender, RoutedEventArgs e) => _vm?.Armazenamento.AbrirPastaBiblioteca();
+    private void OnOtimizarHardlinksClick(object? sender, RoutedEventArgs e) => ExecutarAcao(async () =>
     {
         if (_vm is null) { return; }
         await _vm.Armazenamento.OtimizarHardlinksAsync().ConfigureAwait(true);
         Sincronizar();
-    }
+    });
 
     private void OnSolicitarLimparSobrasClick(object? sender, RoutedEventArgs e)
     {
@@ -88,12 +85,12 @@ public sealed partial class AbaConfigArmazenamentoView : UserControl
             });
     }
 
-    private async void OnMigrarTempLegadoClick(object? sender, RoutedEventArgs e)
+    private void OnMigrarTempLegadoClick(object? sender, RoutedEventArgs e) => ExecutarAcao(async () =>
     {
         if (_vm is null) { return; }
         await _vm.Armazenamento.MigrarTempLegadoAsync().ConfigureAwait(true);
         Sincronizar();
-    }
+    });
 
     private void OnAvaliarMigracaoClick(object? sender, RoutedEventArgs e)
     {
@@ -102,13 +99,13 @@ public sealed partial class AbaConfigArmazenamentoView : UserControl
         Sincronizar();
     }
 
-    private async void OnSolicitarMigracaoClick(object? sender, RoutedEventArgs e)
+    private void OnSolicitarMigracaoClick(object? sender, RoutedEventArgs e) => ExecutarAcao(async () =>
     {
         if (_vm is null) { return; }
         var destino = (TxtNovaPastaBib.Text ?? string.Empty).Trim();
         var owner = TopLevel.GetTopLevel(this) as Window;
         var modal = new ModalAvisoMigracao(_vm, _vm.Draft.LibraryDir, destino, owner);
-        var ok = owner is not null ? await modal.ShowDialog<bool>(owner).ConfigureAwait(true) : false;
+        var ok = owner is not null && await modal.ShowDialog<bool>(owner).ConfigureAwait(true);
         if (ok && (modal.MigrouComSucesso || modal.ApenasAlterouCaminho))
         {
             _vm.AtualizarDraft(c => c with { LibraryDir = destino });
@@ -116,29 +113,27 @@ public sealed partial class AbaConfigArmazenamentoView : UserControl
             TxtPastaTemp.Text = _vm.Draft.TempDownloadsDir;
             Sincronizar();
         }
-    }
+    });
 
-    private async void OnEscolherBibliotecaClick(object? sender, RoutedEventArgs e)
+    private void OnEscolherBibliotecaClick(object? sender, RoutedEventArgs e) => ExecutarAcao(async () =>
     {
         var pasta = await SelecionarPastaAsync("Selecionar pasta da Biblioteca").ConfigureAwait(true);
         if (!string.IsNullOrWhiteSpace(pasta)) { TxtNovaPastaBib.Text = pasta; }
-    }
+    });
 
-    private async void OnEscolherTempClick(object? sender, RoutedEventArgs e)
+    private void OnEscolherTempClick(object? sender, RoutedEventArgs e) => ExecutarAcao(async () =>
     {
         var pasta = await SelecionarPastaAsync("Selecionar pasta de downloads temporários").ConfigureAwait(true);
         if (!string.IsNullOrWhiteSpace(pasta)) { TxtPastaTemp.Text = pasta; }
-    }
+    });
 
     private async Task<string?> SelecionarPastaAsync(string titulo)
     {
         var top = TopLevel.GetTopLevel(this);
         if (top?.StorageProvider is null) { return null; }
-        var pastas = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-        {
-            Title = titulo,
-            AllowMultiple = false,
-        }).ConfigureAwait(true);
+        var pastas = await top.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions { Title = titulo, AllowMultiple = false }).ConfigureAwait(true);
         return pastas.Count > 0 ? pastas[0].TryGetLocalPath() : null;
     }
+
+    private void ExecutarAcao(Func<Task> acao) => UiAsyncGuard.FireAndForget(acao, msg => TxtStatusArmazenamento.Text = $"Falha: {msg}");
 }

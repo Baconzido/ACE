@@ -53,14 +53,14 @@ public sealed partial class HeaderView : UserControl
         else { modal.Show(); }
     }
 
-    private async void OnTemaClick(object? sender, RoutedEventArgs e)
+    private void OnTemaClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         if (_vm is null) { return; }
         var owner = TopLevel.GetTopLevel(this) as Window;
         var modal = new ModalTemas(_vm, owner);
         if (owner is not null) { await modal.ShowDialog(owner).ConfigureAwait(true); }
         else { modal.Show(); }
-    }
+    }, msg => { if (_vm is not null) { _vm.Rodape.MensagemStatus = $"Falha ao abrir temas: {msg}"; } });
 
     private void OnBuscaHeaderTextChanged(object? sender, TextChangedEventArgs e)
         => BtnLimparBuscaHeader.IsVisible = !string.IsNullOrEmpty(TxtBuscaGlobalHeader.Text);
@@ -79,21 +79,21 @@ public sealed partial class HeaderView : UserControl
     private void OnBuscarHeaderClick(object? sender, RoutedEventArgs e)
         => _ = AbrirBuscaGlobalAsync();
 
-    private async void OnConfigClick(object? sender, RoutedEventArgs e)
+    private void OnConfigClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         if (_vm is null) { return; }
         var owner = TopLevel.GetTopLevel(this) as Window;
         var modal = new ModalConfiguracoes(_vm, owner);
         if (owner is not null) { await modal.ShowDialog(owner).ConfigureAwait(true); }
         else { modal.Show(); }
-    }
+    }, msg => { if (_vm is not null) { _vm.Rodape.MensagemStatus = $"Falha ao abrir configurações: {msg}"; } });
 
-    private async void OnFerramentasDevClick(object? sender, RoutedEventArgs e)
+    private void OnFerramentasDevClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         if (_vm is null || !_vm.DevMode) { return; }
         var owner = TopLevel.GetTopLevel(this) as Window;
         var modal = new ModalFerramentasDev(_vm, owner);
         if (owner is not null) { await modal.ShowDialog(owner).ConfigureAwait(true); }
         else { modal.Show(); }
-    }
+    }, msg => { if (_vm is not null) { _vm.Rodape.MensagemStatus = $"Falha ao abrir ferramentas dev: {msg}"; } });
 }

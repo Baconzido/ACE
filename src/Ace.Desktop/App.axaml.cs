@@ -48,6 +48,7 @@ public sealed class App : Application
 {
     private IAppControllerPort? _controller;
     private MainWindowViewModel? _viewModel;
+    private TrayNotificationAdapter? _notificador;
     private TrayIcon? _trayIcon;
 
     public override void Initialize()
@@ -60,15 +61,14 @@ public sealed class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             var modoMock = Program.ModoMockAtivo;
-            TrayNotificationAdapter? notificador = null;
             if (modoMock)
             {
                 _controller = new MockAppController();
             }
             else
             {
-                notificador = new TrayNotificationAdapter();
-                _controller = new RealAppController(notificador, () => Dispatcher.UIThread.Post(() => desktop.Shutdown()));
+                _notificador = new TrayNotificationAdapter();
+                _controller = new RealAppController(_notificador, () => Dispatcher.UIThread.Post(() => desktop.Shutdown()));
             }
             var dispatcher = new AvaloniaUiDispatcher(desktop);
             _viewModel = new MainWindowViewModel(_controller, dispatcher, modoMock);
@@ -80,7 +80,7 @@ public sealed class App : Application
             desktop.Exit += (_, _) => EncerrarRecursos();
 
             ConfigurarSystemTray(desktop, janela);
-            notificador?.VincularTrayIcon(_trayIcon);
+            _notificador?.VincularTrayIcon(_trayIcon);
             _ = _viewModel.InicializarAsync();
         }
 
@@ -163,11 +163,17 @@ public sealed class App : Application
 
     private void EncerrarRecursos()
     {
-        _trayIcon?.Dispose();
-        _trayIcon = null;
+        _viewModel?.Dispose();
+        _viewModel = null;
         if (_controller is IDisposable disp)
         {
             disp.Dispose();
         }
+        _controller = null;
+        _notificador?.Dispose();
+        _notificador = null;
+        _trayIcon?.Dispose();
+        _trayIcon = null;
+        CoverBitmapCache.Shared.Dispose();
     }
 }

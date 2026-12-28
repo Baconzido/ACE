@@ -6,7 +6,7 @@ using Ace.Services;
 namespace Ace.Desktop.Controllers;
 
 /// <summary>Subcontrolador de execução de ciclos, busca/seleção manual e reprodução monitorada de episódios.</summary>
-public sealed class EpisodiosController : IEpisodiosControllerPort, IDisposable
+public sealed partial class EpisodiosController : IEpisodiosControllerPort, IDisposable
 {
     private readonly CoordenadorCicloPipelineService _coordenador;
     private readonly GerenciadorPlayerService _playerMgr;
@@ -51,7 +51,7 @@ public sealed class EpisodiosController : IEpisodiosControllerPort, IDisposable
     public async Task ExecutarCicloAgoraAsync(CancellationToken ct = default)
     {
         await _atualizarQbOnlineAsync(ct).ConfigureAwait(false);
-        var resumo = await _coordenador.ExecutarCicloSchedulerAsync(null, ct).ConfigureAwait(false);
+        var resumo = await _coordenador.ExecutarCicloManualAsync(null, ct).ConfigureAwait(false);
         _log($"[INFO] Ciclo manual concluído (promovidos={resumo["promovidos"]}, buscados={resumo["buscados"]}, processados={resumo["processados"]}).");
         _notificarAtualizacao();
     }
@@ -203,41 +203,5 @@ public sealed class EpisodiosController : IEpisodiosControllerPort, IDisposable
         await _substituicaoPt.CancelarSubstituicaoAsync(episodeId, ct).ConfigureAwait(false);
         _log($"[SUBSTITUICAO_PT] Substituição cancelada para {episodeId}.");
         _notificarAtualizacao();
-    }
-
-    private void IniciarLoopMonitoramentoPlayer()
-    {
-        CancellationToken token;
-        lock (_monitorLock)
-        {
-            _monitorCts?.Cancel();
-            _monitorCts?.Dispose();
-            _monitorCts = new CancellationTokenSource();
-            token = _monitorCts.Token;
-        }
-
-        _ = Task.Run(async () =>
-        {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
-            try
-            {
-                while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
-                {
-                    if (string.IsNullOrEmpty(_playerMgr.ActivePlayerEpisodeId)) { break; }
-                    await _playerMgr.MonitorarSessaoPlayerAtivaAsync(token).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException) { }
-        }, token);
-    }
-
-    public void Dispose()
-    {
-        lock (_monitorLock)
-        {
-            _monitorCts?.Cancel();
-            _monitorCts?.Dispose();
-            _monitorCts = null;
-        }
     }
 }

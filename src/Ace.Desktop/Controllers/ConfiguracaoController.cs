@@ -1,4 +1,5 @@
 using Ace.Adapters.System;
+using Ace.Desktop.Infra;
 using Ace.Domain;
 using Ace.Ports;
 using Ace.Presentation;
@@ -25,7 +26,7 @@ public sealed partial class ConfiguracaoController : IConfiguracaoControllerPort
     private readonly SelecaoManualReleaseService? _selecaoManual;
     private readonly GerenciadorQBittorrentService? _qbService;
     private readonly ISystemLauncherPort? _launcher;
-    private readonly Action<ConfiguracaoSistema, IDownloaderPort?, IPostProcessorPort?>? _aoRecarregarExtras;
+    private readonly Action<ConfiguracaoSistema, ConfiguracaoSistema, IDownloaderPort?, IPostProcessorPort?>? _aoRecarregarExtras;
     private DiagnosticoDevController? _diagDev;
     private readonly Func<bool> _qbOnlineProvider;
     private readonly Func<DiagnosticoConexaoDownloader?>? _qbDiagProvider;
@@ -58,7 +59,7 @@ public sealed partial class ConfiguracaoController : IConfiguracaoControllerPort
         GerenciadorQBittorrentService? qbService = null,
         ISystemLauncherPort? launcher = null,
         SelecaoManualReleaseService? selecaoManual = null,
-        Action<ConfiguracaoSistema, IDownloaderPort?, IPostProcessorPort?>? aoRecarregarExtras = null,
+        Action<ConfiguracaoSistema, ConfiguracaoSistema, IDownloaderPort?, IPostProcessorPort?>? aoRecarregarExtras = null,
         MigradorBibliotecaService? migrador = null,
         Func<DiagnosticoConexaoDownloader?>? qbDiagProvider = null,
         Func<string>? nivelLogGetter = null,
@@ -110,6 +111,8 @@ public sealed partial class ConfiguracaoController : IConfiguracaoControllerPort
     public void SalvarConfiguracao(ConfiguracaoSistema novaConfig)
     {
         var cfgAnterior = ConfigAtual;
+        var dlAnterior = DownloaderAtivo;
+        var plAnterior = PlayerAtivo;
         var configNormalizada = NormalizarConfiguracaoQb(cfgAnterior, novaConfig);
         var encerrouGerenciado = cfgAnterior.QbModo == ModoQBittorrent.Gerenciado
             && configNormalizada.QbModo == ModoQBittorrent.Avancado;
@@ -118,17 +121,23 @@ public sealed partial class ConfiguracaoController : IConfiguracaoControllerPort
         _configStore.Salvar(caminhoEnv, configNormalizada);
         ConfigAtual = _configStore.Carregar();
 
+        PropagarDiretorios(ConfigAtual);
+        var (dl, pp, pl) = _factory.RecarregarSeConcreto(ConfigAtual, dlAnterior, PostProcessorAtivo, plAnterior);
+        AplicarAdaptadoresRecarregados(cfgAnterior, ConfigAtual, dl, pp, pl);
+
         if (encerrouGerenciado && _qbService is not null)
         {
             _log("[INFO] Encerrando instância dedicada do ACE (qBittorrent) após troca para 1 instância única.");
-            _ = Task.Run(() => _qbService.EncerrarSeGerenciado(cfgAnterior with { QbEncerrarAoSair = true }));
+            var diagAnterior = dlAnterior as IDownloaderDiagnosticsPort;
+            _ = Task.Run(() => _qbService.EncerrarSeGerenciado(cfgAnterior with { QbEncerrarAoSair = true }, diagAnterior));
         }
 
-        PropagarDiretorios(ConfigAtual);
-        var (dl, pp, pl) = _factory.RecarregarSeConcreto(ConfigAtual, DownloaderAtivo, PostProcessorAtivo, PlayerAtivo);
-        AplicarAdaptadoresRecarregados(ConfigAtual, dl, pp, pl);
-        _nivelLogSetter?.Invoke(ConfigAtual.DevMode ? "DEBUG" : "INFO");
+        AceAdapterFactory.AgendarDescarteSeguro(
+            null,
+            dl is not null && !ReferenceEquals(dl, dlAnterior) ? dlAnterior : null,
+            pl is not null && !ReferenceEquals(pl, plAnterior) ? plAnterior : null);
 
+        _nivelLogSetter?.Invoke(ConfigAtual.DevMode ? "DEBUG" : "INFO");
         _log("[INFO] Configurações salvas e adaptadores recarregados.");
         _notificarAtualizacao();
     }
@@ -141,14 +150,11 @@ public sealed partial class ConfiguracaoController : IConfiguracaoControllerPort
         {
             return nova with { QbEncerrarAoSair = false };
         }
-
         if (anterior.QbModo == ModoQBittorrent.Avancado
-            && (string.IsNullOrWhiteSpace(nova.QbUrl)
-                || nova.QbUrl.Trim().Contains(":8080", StringComparison.Ordinal)))
+            && (string.IsNullOrWhiteSpace(nova.QbUrl) || nova.QbUrl.Trim().Contains(":8080", StringComparison.Ordinal)))
         {
             return nova with { QbUrl = "http://127.0.0.1:18080" };
         }
-
         return nova;
     }
 
@@ -179,6 +185,7 @@ public sealed partial class ConfiguracaoController : IConfiguracaoControllerPort
     }
 
     private void AplicarAdaptadoresRecarregados(
+        ConfiguracaoSistema cfgAnterior,
         ConfiguracaoSistema cfg,
         IDownloaderPort? dl,
         IPostProcessorPort? pp,
@@ -205,6 +212,6 @@ public sealed partial class ConfiguracaoController : IConfiguracaoControllerPort
             PlayerAtivo = pl;
             _playerMgr.DefinirPlayer(pl);
         }
-        _aoRecarregarExtras?.Invoke(cfg, dl, pp);
+        _aoRecarregarExtras?.Invoke(cfgAnterior, cfg, dl, pp);
     }
 }

@@ -1,3 +1,4 @@
+using Ace.Desktop.Infra;
 using Ace.Desktop.Modals;
 using Ace.Presentation;
 using Avalonia;
@@ -67,7 +68,7 @@ public sealed partial class BannerOnboardingView : UserControl
         }
     }
 
-    private async void OnPrepararTudoClick(object? sender, RoutedEventArgs e)
+    private void OnPrepararTudoClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         if (_vm is null || _preparando) { return; }
         _preparando = true;
@@ -90,9 +91,9 @@ public sealed partial class BannerOnboardingView : UserControl
             BarProgressoBanner.IsVisible = false;
             Sincronizar(_vm);
         }
-    }
+    }, msg => TxtSubtituloBanner.Text = $"Falha ao preparar: {msg}");
 
-    private async void OnInstalarMpchcBannerClick(object? sender, RoutedEventArgs e)
+    private void OnInstalarMpchcBannerClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         if (_vm is null || _preparando) { return; }
         _preparando = true;
@@ -115,25 +116,25 @@ public sealed partial class BannerOnboardingView : UserControl
             BarProgressoBanner.IsVisible = false;
             Sincronizar(_vm);
         }
-    }
+    }, msg => TxtSubtituloBanner.Text = $"Falha ao instalar MPC-HC: {msg}");
 
-    private async void OnConfigurarManualClick(object? sender, RoutedEventArgs e)
+    private void OnConfigurarManualClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         if (_vm is null) { return; }
         var owner = TopLevel.GetTopLevel(this) as Window;
         var modal = new ModalConfiguracoes(_vm, owner, abaInicial: 2);
         if (owner is not null) { await modal.ShowDialog(owner).ConfigureAwait(true); }
         else { modal.Show(); }
-    }
+    }, msg => TxtSubtituloBanner.Text = $"Falha ao abrir configurações: {msg}");
 
-    private async void OnAbrirAssistenteClick(object? sender, RoutedEventArgs e)
+    private void OnAbrirAssistenteClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         if (_vm is null) { return; }
         var owner = TopLevel.GetTopLevel(this) as Window;
         var wizard = new WizardConfiguracaoInicial(_vm, owner);
         if (owner is not null) { await wizard.ShowDialog(owner).ConfigureAwait(true); }
         else { wizard.Show(); }
-    }
+    }, msg => TxtSubtituloBanner.Text = $"Falha ao abrir assistente: {msg}");
 
     private void OnDispensarClick(object? sender, RoutedEventArgs e) => _vm?.DispensarOnboarding();
 }

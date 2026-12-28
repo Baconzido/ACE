@@ -21,7 +21,7 @@ public sealed partial class ModalConfiguracoes : Window
     public ModalConfiguracoes(MainWindowViewModel mainVm, Window? owner = null, int abaInicial = 0)
     {
         _mainVm = mainVm ?? throw new ArgumentNullException(nameof(mainVm));
-        _vm = new ConfiguracoesViewModel(mainVm.Controller);
+        _vm = new ConfiguracoesViewModel(mainVm.Controller, mainVm.Gui);
         _bibliotecaInicial = _vm.Draft.LibraryDir;
         InitializeComponent();
         Icon = owner?.Icon ?? ThemeResourceApplier.CarregarIconeApp();
@@ -41,7 +41,7 @@ public sealed partial class ModalConfiguracoes : Window
 
     private void OnCancelarClick(object? sender, RoutedEventArgs e) => Close();
 
-    private async void OnSalvarClick(object? sender, RoutedEventArgs e)
+    private void OnSalvarClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         AbaGeral.AplicarNoDraft();
         AbaArmazenamento.AplicarNoDraft();
@@ -74,5 +74,5 @@ public sealed partial class ModalConfiguracoes : Window
         _mainVm.AlterarTema(_vm.Draft.Tema);
         _mainVm.RecarregarSnapshot();
         Close();
-    }
+    }, msg => { TxtErroConfig.Text = $"Falha ao salvar: {msg}"; TxtErroConfig.IsVisible = true; });
 }

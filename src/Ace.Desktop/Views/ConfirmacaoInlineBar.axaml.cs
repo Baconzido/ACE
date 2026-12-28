@@ -1,3 +1,4 @@
+using Ace.Desktop.Infra;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 
@@ -26,7 +27,7 @@ public sealed partial class ConfirmacaoInlineBar : UserControl
         IsVisible = false;
     }
 
-    private async void OnConfirmarClick(object? sender, RoutedEventArgs e)
+    private void OnConfirmarClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         var acao = _aoConfirmar;
         Ocultar();
@@ -34,7 +35,7 @@ public sealed partial class ConfirmacaoInlineBar : UserControl
         {
             await acao().ConfigureAwait(true);
         }
-    }
+    }, msg => { TxtMensagem.Text = $"Falha: {msg}"; IsVisible = true; });
 
     private void OnCancelarClick(object? sender, RoutedEventArgs e) => Ocultar();
 }

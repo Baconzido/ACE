@@ -36,7 +36,7 @@ public sealed partial class ModalFerramentasDev : Window
 
     private void OnAtualizarClick(object? sender, RoutedEventArgs e) => AtualizarRelatorio();
 
-    private async void OnCopiarClick(object? sender, RoutedEventArgs e)
+    private void OnCopiarClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
         if (clipboard is not null && !string.IsNullOrEmpty(TxtRelatorio.Text))
@@ -44,18 +44,18 @@ public sealed partial class ModalFerramentasDev : Window
             await clipboard.SetTextAsync(TxtRelatorio.Text).ConfigureAwait(true);
             TxtStatusDev.Text = "Relatório copiado para a área de transferência.";
         }
-    }
+    }, msg => TxtStatusDev.Text = $"Falha ao copiar: {msg}");
 
     private void OnAbrirBancoClick(object? sender, RoutedEventArgs e) => _vm.Controller.AbrirPastaBanco();
     private void OnAbrirCacheClick(object? sender, RoutedEventArgs e) => _vm.Controller.AbrirPastaCache();
     private void OnAbrirLogsClick(object? sender, RoutedEventArgs e) => _vm.Controller.AbrirPastaLogs();
 
-    private async void OnExecutarCicloClick(object? sender, RoutedEventArgs e)
+    private void OnExecutarCicloClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         TxtStatusDev.Text = "Executando ciclo do pipeline...";
         await _vm.ExecutarCicloAsync().ConfigureAwait(true);
         AtualizarRelatorio();
-    }
+    }, msg => TxtStatusDev.Text = $"Falha no ciclo: {msg}");
 
     private void OnSolicitarLimparCacheClick(object? sender, RoutedEventArgs e)
     {

@@ -1,3 +1,4 @@
+using Ace.Desktop.Infra;
 using Ace.Domain;
 using Ace.Presentation;
 using Avalonia.Controls;
@@ -54,7 +55,7 @@ public sealed partial class ModalConfigurarAcompanhamento : Window
 
     private void OnCancelarClick(object? sender, RoutedEventArgs e) => Close();
 
-    private async void OnConfirmarClick(object? sender, RoutedEventArgs e)
+    private void OnConfirmarClick(object? sender, RoutedEventArgs e) => UiAsyncGuard.FireAndForget(async () =>
     {
         var modo = RadioFaixa.IsChecked == true
             ? ModoDownload.Faixa
@@ -93,5 +94,5 @@ public sealed partial class ModalConfigurarAcompanhamento : Window
             TxtErro.IsVisible = true;
             BtnConfirmar.IsEnabled = true;
         }
-    }
+    }, msg => { TxtErro.Text = $"Falha ao adicionar anime: {msg}"; TxtErro.IsVisible = true; BtnConfirmar.IsEnabled = true; });
 }
