@@ -6,6 +6,19 @@ using Ace.Ports;
 
 namespace Ace.Adapters.System;
 
+/// <summary>Desfecho da sonda de login na WebUI que ocupa a porta do perfil gerenciado.</summary>
+public enum ResultadoSondaWebUi
+{
+    /// <summary>A WebUI aceitou as credenciais do perfil.</summary>
+    Confirmada,
+
+    /// <summary>Quem está na porta respondeu e não é a instância gerenciada, ou recusou a conexão.</summary>
+    Recusada,
+
+    /// <summary>A conexão foi aceita, mas não houve resposta dentro do tempo limite.</summary>
+    SemResposta,
+}
+
 /// <summary>Provisiona perfil isolado, garante instância única e encerra qBittorrent gerenciado.</summary>
 public sealed class QBittorrentProcessManager : IManagedQBittorrentPort, IDisposable
 {
@@ -15,7 +28,7 @@ public sealed class QBittorrentProcessManager : IManagedQBittorrentPort, IDispos
     private readonly DetectorFerramentas _detector;
     private readonly Func<IReadOnlyList<string>, Process?> _processStarter;
     private readonly Func<int, bool> _verificadorPorta;
-    private readonly Func<int, string, string, bool> _verificadorInstanciaGerenciada;
+    private readonly Func<int, string, string, ResultadoSondaWebUi> _verificadorInstanciaGerenciada;
     private readonly Func<DateTimeOffset> _relogio;
     private readonly Action<TimeSpan> _sleeper;
     private readonly TimeSpan _timeoutInicio;
@@ -34,7 +47,7 @@ public sealed class QBittorrentProcessManager : IManagedQBittorrentPort, IDispos
         Action<TimeSpan>? sleeper = null,
         TimeSpan? timeoutInicio = null,
         TimeSpan? cooldownFalha = null,
-        Func<int, string, string, bool>? verificadorInstanciaGerenciada = null)
+        Func<int, string, string, ResultadoSondaWebUi>? verificadorInstanciaGerenciada = null)
     {
         _detector = detector ?? throw new ArgumentNullException(nameof(detector));
         _processStarter = processStarter ?? LancarProcessoMinimizado;
@@ -110,7 +123,9 @@ public sealed class QBittorrentProcessManager : IManagedQBittorrentPort, IDispos
                     && !string.IsNullOrEmpty(senha)
                     && senha != "adminadmin"
                     && !_verificadorPorta(portaBase)
-                    && _verificadorInstanciaGerenciada(portaBase, usuario, senha));
+                    // Sem resposta não prova que a porta é de outro serviço: trocar porta e INI
+                    // desconectaria um qBittorrent gerenciado que só está ocupado.
+                    && _verificadorInstanciaGerenciada(portaBase, usuario, senha) != ResultadoSondaWebUi.Recusada);
 
             if (instanciaPerfilAtiva)
             {
@@ -440,7 +455,7 @@ public sealed class QBittorrentProcessManager : IManagedQBittorrentPort, IDispos
         }
     }
 
-    private static bool SondaWebUiGerenciadaAtiva(int porta, string usuario, string senha)
+    private static ResultadoSondaWebUi SondaWebUiGerenciadaAtiva(int porta, string usuario, string senha)
     {
         try
         {
@@ -457,15 +472,21 @@ public sealed class QBittorrentProcessManager : IManagedQBittorrentPort, IDispos
             using var resp = http.Send(req);
             if (!resp.IsSuccessStatusCode)
             {
-                return false;
+                return ResultadoSondaWebUi.Recusada;
             }
             using var reader = new StreamReader(resp.Content.ReadAsStream());
             var body = reader.ReadToEnd().Trim();
-            return string.Equals(body, "Ok.", StringComparison.OrdinalIgnoreCase);
+            return string.Equals(body, "Ok.", StringComparison.OrdinalIgnoreCase)
+                ? ResultadoSondaWebUi.Confirmada
+                : ResultadoSondaWebUi.Recusada;
+        }
+        catch (OperationCanceledException)
+        {
+            return ResultadoSondaWebUi.SemResposta;
         }
         catch
         {
-            return false;
+            return ResultadoSondaWebUi.Recusada;
         }
     }
 
