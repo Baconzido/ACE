@@ -4,6 +4,16 @@ Todas as mudanças relevantes deste projeto são documentadas neste arquivo, seg
 
 ---
 
+## [Não lançado]
+
+### Corrigido
+- **Auto-atualizador:** a troca de versão não apaga mais pastas e arquivos do usuário na pasta do ACE, e o rollback desfaz somente o que a própria atualização trocou, sem perder itens que ainda não estavam no backup. Pacote sem `ACE.exe` é recusado antes de qualquer alteração.
+- **qBittorrent gerenciado:** uma sonda que expira sem resposta não troca mais a porta nem reescreve o INI do perfil.
+- **Substituição PT-BR e player:** confirmar, cancelar ou reproduzir não regrava mais uma cópia antiga do episódio; confirmar e cancelar aguardam o ciclo em andamento.
+- **Log em disco:** máscara de segredos passa a cobrir chaves com prefixo (`QBITTORRENT_PASSWORD`, `ANIMESCHEDULE_API_KEY`), JSON, valores entre aspas e cabeçalhos `Authorization`.
+
+---
+
 ## [2.0.1] - 2026-12-28
 
 ### Adicionado
