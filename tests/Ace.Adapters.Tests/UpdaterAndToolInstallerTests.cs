@@ -226,6 +226,176 @@ public sealed class UpdaterAndToolInstallerTests : IDisposable
         Assert.Contains("exit 1", texto, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task SidecarToolInstaller_FailClosed_RejeitaSemSha256LimpaStagingEInstalaComDigestValido()
+    {
+        var mpcZipBytes = CriarZipBinarioFake("mpc-hc64.exe", "mpc-bin-v2");
+        var mpcSha = Convert.ToHexStringLower(SHA256.HashData(mpcZipBytes));
+        var tdlExeBytes = Encoding.UTF8.GetBytes("tdl-cli-binario-oficial");
+        var tdlSha = Convert.ToHexStringLower(SHA256.HashData(tdlExeBytes));
+        var incluirDigest = false;
+
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("mpc-hc", StringComparison.OrdinalIgnoreCase) && url.EndsWith("releases/latest", StringComparison.Ordinal))
+            {
+                var digestProp = incluirDigest ? $", \"digest\": \"sha256:{mpcSha}\"" : string.Empty;
+                var json = $$"""
+                {
+                  "tag_name": "2.3.9",
+                  "html_url": "https://github.com/clsid2/mpc-hc/releases/tag/2.3.9",
+                  "body": "MPC-HC",
+                  "assets": [
+                    {"name": "MPC-HC.2.3.9.x64.zip", "browser_download_url": "https://github.com/clsid2/mpc-hc/releases/download/2.3.9/MPC-HC.2.3.9.x64.zip"{{digestProp}}}
+                  ]
+                }
+                """;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+            }
+            if (url.Contains("Tradutor", StringComparison.OrdinalIgnoreCase) && url.EndsWith("releases/latest", StringComparison.Ordinal))
+            {
+                var digestProp = incluirDigest ? $", \"digest\": \"sha256:{tdlSha}\"" : string.Empty;
+                var json = $$"""
+                {
+                  "tag_name": "v1.5.0",
+                  "html_url": "https://github.com/CaioRosa96/TradutorDeLegendas/releases/tag/v1.5.0",
+                  "body": "TDL",
+                  "assets": [
+                    {"name": "tdl-cli.exe", "browser_download_url": "https://github.com/CaioRosa96/TradutorDeLegendas/releases/download/v1.5.0/tdl-cli.exe"{{digestProp}}}
+                  ]
+                }
+                """;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+            }
+            if (url.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(mpcZipBytes) };
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(tdlExeBytes) };
+        });
+
+        var projRoot = Directory.CreateDirectory(Path.Combine(_tempDir, "sidecar_fc")).FullName;
+        using var http = new HttpClient(handler);
+        using var github = new GithubReleaseAdapter(http);
+        var detector = new DetectorFerramentas(projRoot, envGetter: _ => null);
+        var installer = new SidecarToolInstaller(detector, github, new WingetCliAdapter());
+
+        // 1) Sem digest nem SHA256SUMS.txt -> deve rejeitar fail-closed e não deixar resíduos .staging / .part
+        await Assert.ThrowsAsync<InvalidOperationException>(() => installer.BaixarMpchcPortatilAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => installer.BaixarTradutorAsync());
+
+        var pastaMpc = detector.PastaPortatil(DetectorFerramentas.PastaMpchc);
+        var pastaTrad = detector.PastaPortatil(DetectorFerramentas.PastaTradutor);
+        Assert.False(File.Exists(Path.Combine(pastaMpc, "mpc-hc64.exe")));
+        Assert.False(File.Exists(Path.Combine(pastaTrad, "TradutorLegendas.exe")));
+        if (Directory.Exists(pastaTrad))
+        {
+            Assert.Empty(Directory.GetFileSystemEntries(pastaTrad));
+        }
+
+        // 2) Com digest "sha256:<64-hex>" válido -> instala ambos com sucesso
+        incluirDigest = true;
+        var mpcInstalado = await installer.BaixarMpchcPortatilAsync();
+        var tdlInstalado = await installer.BaixarTradutorAsync();
+        Assert.True(File.Exists(mpcInstalado));
+        Assert.True(File.Exists(tdlInstalado));
+    }
+
+    [Fact]
+    public async Task AceAdapterFactory_RecarregarSeConcreto_NaoDescartaHttpClientSincronamenteAntesDoSwap()
+    {
+        var handler = new StubHttpMessageHandler((req, _) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            var body = path.EndsWith("/auth/login", StringComparison.Ordinal) ? "Ok." : "v5.0.0";
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8) };
+        });
+        using var httpProprio = new HttpClient(handler);
+        var dlAntigo = new QBittorrentWebUiAdapter("http://127.0.0.1:18080", "ace", "123", "ace", httpClient: httpProprio);
+        var ppAntigo = new TdlCliSidecarAdapter("tdl.exe", null, _tempDir, null);
+        var plAntigo = new MpcHcWindowsAdapter("mpc-hc64.exe");
+        var factory = new AceAdapterFactory(new DetectorFerramentas(_tempDir), _tempDir);
+        var cfg = new ConfiguracaoSistema { QbUrl = "http://127.0.0.1:18081" };
+
+        var (novoDl, _, novoPl) = factory.RecarregarSeConcreto(cfg, dlAntigo, ppAntigo, plAntigo);
+        try
+        {
+            Assert.NotNull(novoDl);
+            Assert.NotNull(novoPl);
+            var diag = await dlAntigo.DiagnosticarConexaoAsync();
+            Assert.True(diag.Ok);
+        }
+        finally
+        {
+            dlAntigo.Dispose();
+            plAntigo.Dispose();
+            (novoDl as IDisposable)?.Dispose();
+            (novoPl as IDisposable)?.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task OnedirUpdateHelper_ExecutaSwapEmDiretorioComColchetesEApostrofoUnicodeEPreservaPastaCustomizada()
+    {
+        var nomeEspecial = "App [Portatil] D\u2019Angelo";
+        var appDir = Directory.CreateDirectory(Path.Combine(_tempDir, nomeEspecial)).FullName;
+        var staging = Directory.CreateDirectory(Path.Combine(_tempDir, $"stg_{nomeEspecial}")).FullName;
+        var srcDir = Directory.CreateDirectory(Path.Combine(staging, "extraido")).FullName;
+
+        var customLib = Directory.CreateDirectory(Path.Combine(appDir, "MinhaBibliotecaCustom")).FullName;
+        var customEp = Path.Combine(customLib, "ep01.mkv");
+        var customDb = Path.Combine(appDir, "meu_acervo.db");
+        var dllObsoleta = Path.Combine(appDir, "Velha.dll");
+
+        await File.WriteAllTextAsync(Path.Combine(appDir, "ACE.exe"), "v1");
+        await File.WriteAllTextAsync(dllObsoleta, "remover");
+        await File.WriteAllTextAsync(customEp, "video_usuario_intacto");
+        await File.WriteAllTextAsync(customDb, "sqlite_custom_intacto");
+
+        await File.WriteAllTextAsync(Path.Combine(srcDir, "ACE.exe"), "v2");
+        await File.WriteAllTextAsync(Path.Combine(srcDir, "Nova.dll"), "dll_v2");
+
+        var caminhosExtras = new[] { customLib, customDb };
+        var plano = new PlanoAplicacaoAtualizacao(
+            "2.1.0", appDir, staging, srcDir, Path.Combine(staging, "ace.zip"), "abc", caminhosExtras);
+        var ps1Path = OnedirUpdateHelper.GerarScriptSubstituicaoPs1(plano, 0);
+        var script = await File.ReadAllTextAsync(ps1Path);
+
+        // O script deve ser estático via param(...), sem interpolar o caminho literal dentro do código PS1, e usar -LiteralPath.
+        Assert.DoesNotContain(nomeEspecial, script, StringComparison.Ordinal);
+        Assert.Contains("param(", script, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("-LiteralPath", script, StringComparison.OrdinalIgnoreCase);
+
+        if (OperatingSystem.IsWindows())
+        {
+            var psi = OnedirUpdateHelper.CriarStartInfoScriptSubstituicao(ps1Path, plano, 0, noRelaunch: true);
+            psi.RedirectStandardError = true;
+            using var proc = global::System.Diagnostics.Process.Start(psi)!;
+            var stderr = await proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+
+            Assert.True(proc.ExitCode == 0, $"PowerShell swap falhou ({proc.ExitCode}): {stderr}");
+            Assert.Equal("v2", await File.ReadAllTextAsync(Path.Combine(appDir, "ACE.exe")));
+            Assert.True(File.Exists(Path.Combine(appDir, "Nova.dll")));
+            Assert.False(File.Exists(dllObsoleta));
+            Assert.Equal("video_usuario_intacto", await File.ReadAllTextAsync(customEp));
+            Assert.Equal("sqlite_custom_intacto", await File.ReadAllTextAsync(customDb));
+        }
+    }
+
+    private static byte[] CriarZipBinarioFake(string nomeArquivo, string conteudo)
+    {
+        using var ms = new MemoryStream();
+        using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            var e = archive.CreateEntry(nomeArquivo);
+            using var w = new StreamWriter(e.Open());
+            w.Write(conteudo);
+        }
+        return ms.ToArray();
+    }
+
     private static byte[] CriarZipPacoteAceValido()
     {
         using var ms = new MemoryStream();

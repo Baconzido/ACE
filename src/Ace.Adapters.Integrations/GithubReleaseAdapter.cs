@@ -33,7 +33,10 @@ public sealed class GithubReleaseAdapter : IDisposable
     public GithubReleaseAdapter(HttpClient? httpClient = null, TimeSpan? timeout = null)
     {
         _ownsHttpClient = httpClient is null;
-        _httpClient = httpClient ?? new HttpClient { Timeout = timeout ?? TimeSpan.FromSeconds(15) };
+        _httpClient = httpClient ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            Timeout = timeout ?? TimeSpan.FromSeconds(15),
+        };
     }
 
     /// <summary>Exige protocolo HTTPS e domínio oficial do GitHub para downloads/API.</summary>
@@ -187,29 +190,59 @@ public sealed class GithubReleaseAdapter : IDisposable
         GithubReleaseAsset asset,
         CancellationToken ct = default)
     {
-        if (!string.IsNullOrWhiteSpace(asset.Digest))
+        var digestNormalizado = NormalizarSha256Hex(asset.Digest);
+        if (digestNormalizado is not null)
         {
-            var dig = asset.Digest.Trim();
-            if (dig.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+            return digestNormalizado;
+        }
+
+        var nomeChecksumDedicado = $"{asset.Name}.sha256";
+        var candidatosChecksum = release.Assets
+            .Where(a => !string.IsNullOrWhiteSpace(a.DownloadUrl)
+                && (string.Equals(a.Name, nomeChecksumDedicado, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(a.Name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(a.Name, "SHA256SUMS", StringComparison.OrdinalIgnoreCase)
+                    || a.Name.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase)
+                    || (a.Name.Contains("sha256", StringComparison.OrdinalIgnoreCase)
+                        && a.Name.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))))
+            .OrderByDescending(a => string.Equals(a.Name, nomeChecksumDedicado, StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(a => a.Name.StartsWith("SHA256SUMS", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        foreach (var sumsAsset in candidatosChecksum)
+        {
+            var conteudo = await BaixarTextoSeguroAsync(sumsAsset.DownloadUrl, ct).ConfigureAwait(false);
+            var porMapa = ExtrairSha256DoChecksumFile(conteudo, asset.Name);
+            if (!string.IsNullOrEmpty(porMapa))
             {
-                dig = dig["sha256:".Length..].Trim();
+                return porMapa;
             }
-            if (EhHexSha256Valido(dig.ToLowerInvariant()))
+            if (string.Equals(sumsAsset.Name, nomeChecksumDedicado, StringComparison.OrdinalIgnoreCase))
             {
-                return dig.ToLowerInvariant();
+                var tokenUnico = NormalizarSha256Hex(conteudo);
+                if (tokenUnico is not null)
+                {
+                    return tokenUnico;
+                }
             }
         }
 
-        var sumsAsset = release.Assets.FirstOrDefault(a =>
-            string.Equals(a.Name, "SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(a.Name, "SHA256SUMS", StringComparison.OrdinalIgnoreCase));
-        if (sumsAsset is null || string.IsNullOrWhiteSpace(sumsAsset.DownloadUrl))
+        return null;
+    }
+
+    public static string? NormalizarSha256Hex(string? valor)
+    {
+        if (string.IsNullOrWhiteSpace(valor))
         {
             return null;
         }
-
-        var conteudo = await BaixarTextoSeguroAsync(sumsAsset.DownloadUrl, ct).ConfigureAwait(false);
-        return ExtrairSha256DoChecksumFile(conteudo, asset.Name);
+        var limpo = valor.Trim();
+        if (limpo.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+        {
+            limpo = limpo["sha256:".Length..].Trim();
+        }
+        var lower = limpo.ToLowerInvariant();
+        return EhHexSha256Valido(lower) ? lower : null;
     }
 
     public static void ExtrairZipSeguro(string caminhoZip, string pastaDestino)

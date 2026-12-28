@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using Ace.Ports;
 
@@ -8,6 +9,7 @@ namespace Ace.Adapters.System;
 public static class OnedirUpdateHelper
 {
     public const string PastaBackup = ".ace_backup_update";
+    public const string NomeArquivoItensProtegidos = "itens_protegidos.txt";
 
     public static readonly IReadOnlySet<string> ItensProtegidosUsuario = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -33,8 +35,165 @@ public static class OnedirUpdateHelper
         PastaBackup,
     };
 
-    public static bool EhItemProtegido(string nome)
-        => ItensProtegidosUsuario.Contains(nome)
+    private const string ScriptSubstituicaoEstaticoPs1 = """
+param(
+    [Parameter(Mandatory=$true)][string]$AppDir,
+    [Parameter(Mandatory=$true)][string]$StagingDir,
+    [int]$WaitPid = 0,
+    [Parameter(Mandatory=$true)][string]$ExePath,
+    [string]$ProtectedListFile = "",
+    [string]$SourceDir = "",
+    [switch]$NoRelaunch
+)
+$ErrorActionPreference = 'Stop'
+$targetPid = $WaitPid
+if ($targetPid -gt 0) {
+  for ($i = 0; $i -lt 30; $i++) {
+    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Seconds 1
+  }
+  if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {
+    Write-Error 'Processo do ACE nao encerrou dentro do tempo limite.'
+    exit 1
+  }
+}
+$srcDir = if ([string]::IsNullOrWhiteSpace($SourceDir)) { Join-Path $StagingDir 'extraido' } else { $SourceDir }
+if (-not (Test-Path -LiteralPath (Join-Path $srcDir 'ACE.exe'))) {
+  $sub = @(Get-ChildItem -LiteralPath $srcDir -Directory -Force -ErrorAction SilentlyContinue)
+  if ($sub.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $sub[0].FullName 'ACE.exe'))) {
+    $srcDir = $sub[0].FullName
+  }
+}
+$backupDir = Join-Path $AppDir '.ace_backup_update'
+$protegidos = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($fixo in @('.env','preferencias.json','ace.db','ace.db-wal','ace.db-shm','ace.db-journal','omnime.db','omnime.db-wal','omnime.db-shm','omnime.db-journal','Biblioteca','cache_capas','logs','bin','qbittorrent_profile','_temp_downloads','unins000.exe','unins000.dat','unins000.msg','.ace_backup_update')) {
+  [void]$protegidos.Add($fixo)
+}
+if (-not [string]::IsNullOrWhiteSpace($ProtectedListFile) -and (Test-Path -LiteralPath $ProtectedListFile)) {
+  foreach ($linha in (Get-Content -LiteralPath $ProtectedListFile -Encoding UTF8)) {
+    $item = $linha.Trim()
+    if ($item.Length -gt 0) { [void]$protegidos.Add($item) }
+  }
+}
+function Test-ItemProtegido([string]$nome) {
+  return $protegidos.Contains($nome) -or $nome.EndsWith('_temp_downloads', [System.StringComparison]::OrdinalIgnoreCase) -or ($nome -match '^unins\d*\.(exe|dat|msg)$')
+}
+if (Test-Path -LiteralPath $backupDir) {
+  Remove-Item -LiteralPath $backupDir -Recurse -Force
+}
+[System.IO.Directory]::CreateDirectory($backupDir) | Out-Null
+try {
+  Get-ChildItem -LiteralPath $AppDir -Force | Where-Object { -not (Test-ItemProtegido $_.Name) } | ForEach-Object {
+    Move-Item -LiteralPath $_.FullName -Destination (Join-Path $backupDir $_.Name) -Force
+  }
+  Get-ChildItem -LiteralPath $srcDir -Force | Where-Object { -not (Test-ItemProtegido $_.Name) } | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $AppDir $_.Name) -Recurse -Force
+  }
+  if (Test-Path -LiteralPath $backupDir) {
+    Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+} catch {
+  Get-ChildItem -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue | Where-Object { -not (Test-ItemProtegido $_.Name) } | ForEach-Object {
+    Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  if (Test-Path -LiteralPath $backupDir) {
+    Get-ChildItem -LiteralPath $backupDir -Force -ErrorAction SilentlyContinue | ForEach-Object {
+      Move-Item -LiteralPath $_.FullName -Destination (Join-Path $AppDir $_.Name) -Force
+    }
+    Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  exit 1
+}
+if (-not $NoRelaunch -and (Test-Path -LiteralPath $ExePath)) {
+  Start-Process -FilePath $ExePath -WorkingDirectory $AppDir
+}
+if (Test-Path -LiteralPath $StagingDir) {
+  Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+""";
+
+    public static IReadOnlyList<string> ExtrairCaminhosDadosConfiguracao(ConfiguracaoSistema? cfg)
+    {
+        if (cfg is null)
+        {
+            return [];
+        }
+        return new[]
+        {
+            cfg.LibraryDir,
+            cfg.TempDownloadsDir,
+            cfg.DbPath,
+            cfg.QbProfileDir,
+            cfg.CapasDir,
+            cfg.LogDir,
+        }
+        .Where(c => !string.IsNullOrWhiteSpace(c))
+        .Select(c => c!.Trim())
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+    }
+
+    public static HashSet<string> ResolverItensProtegidos(
+        string diretorioApp,
+        IEnumerable<string?>? caminhosDadosUsuario = null)
+    {
+        var protegidos = new HashSet<string>(ItensProtegidosUsuario, StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(diretorioApp) || caminhosDadosUsuario is null)
+        {
+            return protegidos;
+        }
+
+        var appFull = Path.GetFullPath(diretorioApp)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var appPrefix = appFull + Path.DirectorySeparatorChar;
+
+        foreach (var caminho in caminhosDadosUsuario)
+        {
+            if (string.IsNullOrWhiteSpace(caminho))
+            {
+                continue;
+            }
+            string alvoFull;
+            try
+            {
+                alvoFull = Path.GetFullPath(caminho.Trim())
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (!alvoFull.StartsWith(appPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var rel = alvoFull[appPrefix.Length..];
+            var segmentos = rel.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+            if (segmentos.Length == 0 || string.IsNullOrWhiteSpace(segmentos[0]))
+            {
+                continue;
+            }
+
+            var primeiro = segmentos[0];
+            protegidos.Add(primeiro);
+            if (segmentos.Length == 1 && primeiro.Contains(".db", StringComparison.OrdinalIgnoreCase))
+            {
+                protegidos.Add($"{primeiro}-wal");
+                protegidos.Add($"{primeiro}-shm");
+                protegidos.Add($"{primeiro}-journal");
+            }
+        }
+
+        return protegidos;
+    }
+
+    public static bool EhItemProtegido(string nome, IReadOnlySet<string>? conjuntoProtegido = null)
+        => (conjuntoProtegido?.Contains(nome) ?? false)
+           || ItensProtegidosUsuario.Contains(nome)
            || nome.EndsWith("_temp_downloads", StringComparison.OrdinalIgnoreCase)
            || EhArquivoDesinstaladorInno(nome);
 
@@ -85,11 +244,13 @@ public static class OnedirUpdateHelper
     public static void AplicarSubstituicaoDiretaComRollback(
         string diretorioApp,
         string diretorioExtraido,
-        Func<string, string, bool>? copiadorCustom = null)
+        Func<string, string, bool>? copiadorCustom = null,
+        IEnumerable<string?>? caminhosDadosUsuario = null)
     {
         var appDir = Path.GetFullPath(diretorioApp);
         var srcDir = Path.GetFullPath(diretorioExtraido);
         var backupDir = Path.Combine(appDir, PastaBackup);
+        var protegidos = ResolverItensProtegidos(appDir, caminhosDadosUsuario);
 
         if (Directory.Exists(backupDir))
         {
@@ -99,8 +260,8 @@ public static class OnedirUpdateHelper
 
         try
         {
-            MoverNaoProtegidos(appDir, backupDir);
-            CopiarNaoProtegidos(srcDir, appDir, copiadorCustom);
+            MoverNaoProtegidos(appDir, backupDir, protegidos);
+            CopiarNaoProtegidos(srcDir, appDir, copiadorCustom, protegidos);
             if (Directory.Exists(backupDir))
             {
                 Directory.Delete(backupDir, recursive: true);
@@ -108,55 +269,49 @@ public static class OnedirUpdateHelper
         }
         catch
         {
-            RestaurarBackup(appDir, backupDir);
+            RestaurarBackup(appDir, backupDir, protegidos);
             throw;
         }
     }
 
-    public static string GerarScriptSubstituicaoPs1(PlanoAplicacaoAtualizacao plano, int pidAtual)
+    public static string GerarScriptSubstituicaoPs1(
+        PlanoAplicacaoAtualizacao plano,
+        int pidAtual,
+        IEnumerable<string?>? caminhosDadosUsuario = null)
     {
-        var appDir = Path.GetFullPath(plano.DiretorioApp).Replace("'", "''");
-        var srcDir = Path.GetFullPath(plano.DiretorioExtraido).Replace("'", "''");
-        var staging = Path.GetFullPath(plano.DiretorioStaging).Replace("'", "''");
+        Directory.CreateDirectory(plano.DiretorioStaging);
+        var extrasPlano = plano.CaminhosProtegidosExtras ?? [];
+        var todosCaminhos = caminhosDadosUsuario is null
+            ? extrasPlano
+            : extrasPlano.Concat(caminhosDadosUsuario);
+
+        var protegidos = ResolverItensProtegidos(plano.DiretorioApp, todosCaminhos);
+        var caminhoLista = Path.Combine(plano.DiretorioStaging, NomeArquivoItensProtegidos);
+        File.WriteAllLines(
+            caminhoLista,
+            protegidos.OrderBy(x => x, StringComparer.OrdinalIgnoreCase),
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
         var caminhoPs1 = Path.Combine(plano.DiretorioStaging, "aplicar_atualizacao.ps1");
-
-        var sb = new StringBuilder();
-        sb.AppendLine("$ErrorActionPreference = 'Stop'");
-        sb.AppendLine($"$targetPid = {pidAtual}");
-        sb.AppendLine("for ($i = 0; $i -lt 30; $i++) {");
-        sb.AppendLine("  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }");
-        sb.AppendLine("  Start-Sleep -Seconds 1");
-        sb.AppendLine("}");
-        sb.AppendLine("if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {");
-        sb.AppendLine("  Write-Error 'Processo do ACE nao encerrou dentro do tempo limite.'");
-        sb.AppendLine("  exit 1");
-        sb.AppendLine("}");
-        sb.AppendLine($"$appDir = '{appDir}'");
-        sb.AppendLine($"$srcDir = '{srcDir}'");
-        sb.AppendLine($"$backupDir = Join-Path $appDir '{PastaBackup}'");
-        sb.AppendLine("$protegidos = @('.env','preferencias.json','ace.db','ace.db-wal','ace.db-shm','ace.db-journal','omnime.db','omnime.db-wal','omnime.db-shm','omnime.db-journal','Biblioteca','cache_capas','logs','bin','qbittorrent_profile','_temp_downloads','unins000.exe','unins000.dat','unins000.msg','.ace_backup_update')");
-        sb.AppendLine("function Test-ItemProtegido($nome) { return ($protegidos -contains $nome) -or $nome.EndsWith('_temp_downloads', 'OrdinalIgnoreCase') -or ($nome -match '^unins\\d*\\.(exe|dat|msg)$') }");
-        sb.AppendLine("if (Test-Path $backupDir) { Remove-Item $backupDir -Recurse -Force }");
-        sb.AppendLine("New-Item -ItemType Directory -Path $backupDir -Force | Out-Null");
-        sb.AppendLine("try {");
-        sb.AppendLine("  Get-ChildItem -Path $appDir -Force | Where-Object { -not (Test-ItemProtegido $_.Name) } | ForEach-Object { Move-Item $_.FullName -Destination (Join-Path $backupDir $_.Name) -Force }");
-        sb.AppendLine("  Get-ChildItem -Path $srcDir -Force | Where-Object { -not (Test-ItemProtegido $_.Name) } | ForEach-Object { Copy-Item $_.FullName -Destination (Join-Path $appDir $_.Name) -Recurse -Force }");
-        sb.AppendLine("  Remove-Item $backupDir -Recurse -Force -ErrorAction SilentlyContinue");
-        sb.AppendLine("} catch {");
-        sb.AppendLine("  Get-ChildItem -Path $appDir -Force | Where-Object { -not (Test-ItemProtegido $_.Name) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue");
-        sb.AppendLine("  if (Test-Path $backupDir) { Get-ChildItem -Path $backupDir -Force | ForEach-Object { Move-Item $_.FullName -Destination (Join-Path $appDir $_.Name) -Force } }");
-        sb.AppendLine("  Remove-Item $backupDir -Recurse -Force -ErrorAction SilentlyContinue");
-        sb.AppendLine("  exit 1");
-        sb.AppendLine("}");
-        sb.AppendLine("Start-Process -FilePath (Join-Path $appDir 'ACE.exe') -WorkingDirectory $appDir");
-        sb.AppendLine($"Remove-Item -Path '{staging}' -Recurse -Force -ErrorAction SilentlyContinue");
-
-        File.WriteAllText(caminhoPs1, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        File.WriteAllText(
+            caminhoPs1,
+            ScriptSubstituicaoEstaticoPs1,
+            new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
         return caminhoPs1;
     }
 
-    public static bool DispararScriptSubstituicao(string caminhoPs1)
+    public static ProcessStartInfo CriarStartInfoScriptSubstituicao(
+        string caminhoPs1,
+        PlanoAplicacaoAtualizacao plano,
+        int pidAtual,
+        bool noRelaunch = false)
     {
+        var appDir = Path.GetFullPath(plano.DiretorioApp);
+        var stagingDir = Path.GetFullPath(plano.DiretorioStaging);
+        var srcDir = Path.GetFullPath(plano.DiretorioExtraido);
+        var exePath = Path.Combine(appDir, "ACE.exe");
+        var protectedListPath = Path.Combine(stagingDir, NomeArquivoItensProtegidos);
+
         var psi = new ProcessStartInfo
         {
             FileName = "powershell.exe",
@@ -170,17 +325,55 @@ public static class OnedirUpdateHelper
         psi.ArgumentList.Add("-WindowStyle");
         psi.ArgumentList.Add("Hidden");
         psi.ArgumentList.Add("-File");
-        psi.ArgumentList.Add(caminhoPs1);
+        psi.ArgumentList.Add(Path.GetFullPath(caminhoPs1));
+        psi.ArgumentList.Add("-AppDir");
+        psi.ArgumentList.Add(appDir);
+        psi.ArgumentList.Add("-StagingDir");
+        psi.ArgumentList.Add(stagingDir);
+        psi.ArgumentList.Add("-WaitPid");
+        psi.ArgumentList.Add(pidAtual.ToString(CultureInfo.InvariantCulture));
+        psi.ArgumentList.Add("-ExePath");
+        psi.ArgumentList.Add(exePath);
+        psi.ArgumentList.Add("-ProtectedListFile");
+        psi.ArgumentList.Add(protectedListPath);
+        psi.ArgumentList.Add("-SourceDir");
+        psi.ArgumentList.Add(srcDir);
+        if (noRelaunch)
+        {
+            psi.ArgumentList.Add("-NoRelaunch");
+        }
+        return psi;
+    }
+
+    public static bool ExecutarPlanoAtualizacao(
+        PlanoAplicacaoAtualizacao plano,
+        int pidAtual,
+        ConfiguracaoSistema? cfg = null)
+    {
+        var extras = ExtrairCaminhosDadosConfiguracao(cfg);
+        var ps1 = GerarScriptSubstituicaoPs1(plano, pidAtual, extras);
+        return DispararScriptSubstituicao(ps1, plano, pidAtual);
+    }
+
+    public static bool DispararScriptSubstituicao(
+        string caminhoPs1,
+        PlanoAplicacaoAtualizacao plano,
+        int pidAtual)
+    {
+        var psi = CriarStartInfoScriptSubstituicao(caminhoPs1, plano, pidAtual);
         Process.Start(psi);
         return true;
     }
 
-    private static void MoverNaoProtegidos(string origem, string destino)
+    private static void MoverNaoProtegidos(
+        string origem,
+        string destino,
+        IReadOnlySet<string> protegidos)
     {
         foreach (var entry in Directory.EnumerateFileSystemEntries(origem))
         {
             var nome = Path.GetFileName(entry);
-            if (EhItemProtegido(nome))
+            if (EhItemProtegido(nome, protegidos))
             {
                 continue;
             }
@@ -199,12 +392,13 @@ public static class OnedirUpdateHelper
     private static void CopiarNaoProtegidos(
         string origem,
         string destino,
-        Func<string, string, bool>? copiadorCustom)
+        Func<string, string, bool>? copiadorCustom,
+        IReadOnlySet<string> protegidos)
     {
         foreach (var entry in Directory.EnumerateFileSystemEntries(origem))
         {
             var nome = Path.GetFileName(entry);
-            if (EhItemProtegido(nome))
+            if (EhItemProtegido(nome, protegidos))
             {
                 continue;
             }
@@ -212,7 +406,7 @@ public static class OnedirUpdateHelper
             if (Directory.Exists(entry))
             {
                 Directory.CreateDirectory(alvo);
-                CopiarNaoProtegidos(entry, alvo, copiadorCustom);
+                CopiarNaoProtegidos(entry, alvo, copiadorCustom, protegidos);
             }
             else
             {
@@ -231,12 +425,15 @@ public static class OnedirUpdateHelper
         }
     }
 
-    private static void RestaurarBackup(string appDir, string backupDir)
+    private static void RestaurarBackup(
+        string appDir,
+        string backupDir,
+        IReadOnlySet<string> protegidos)
     {
         foreach (var entry in Directory.EnumerateFileSystemEntries(appDir))
         {
             var nome = Path.GetFileName(entry);
-            if (EhItemProtegido(nome))
+            if (EhItemProtegido(nome, protegidos))
             {
                 continue;
             }

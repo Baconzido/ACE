@@ -108,6 +108,20 @@ public sealed class CoordenadorBibliotecaService
         finally { _cicloLock.Release(); }
     }
 
+    public async Task<ResultadoOtimizacaoBiblioteca> OtimizarHardlinksAsync(CancellationToken ct = default)
+    {
+        if (_cicloLock is null)
+        {
+            return await Task.Run(() => _otimizador.DeduplicarHardlinks(), ct).ConfigureAwait(false);
+        }
+        await _cicloLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(() => _otimizador.DeduplicarHardlinks(), ct).ConfigureAwait(false);
+        }
+        finally { _cicloLock.Release(); }
+    }
+
     public Task<ResultadoLimpezaAssistidos> LimparAssistidosObraAsync(
         int anilistId,
         Action<string>? encerrarPlayerCallback = null,

@@ -9,18 +9,23 @@ public sealed class AuditoriaBibliotecaService
     private readonly IRepositoryPort _repo;
     private readonly IFileSystemPort _fs;
     private IDownloaderPort _downloader;
+    private string _libraryDir;
 
     public AuditoriaBibliotecaService(
         IRepositoryPort repo,
         IDownloaderPort downloader,
-        IFileSystemPort fileSystem)
+        IFileSystemPort fileSystem,
+        string libraryDir = "")
     {
         _repo = repo;
         _downloader = downloader;
         _fs = fileSystem;
+        _libraryDir = libraryDir ?? string.Empty;
     }
 
     public void DefinirDownloader(IDownloaderPort downloader) => _downloader = downloader;
+
+    public void DefinirLibraryDir(string novoDir) => _libraryDir = novoDir ?? string.Empty;
 
     public async Task<List<TrackedEpisode>> AuditarEReprocessarAsync(
         HashSet<string> processadosIds,
@@ -39,16 +44,35 @@ public sealed class AuditoriaBibliotecaService
                 continue;
             }
 
+            var obra = _repo.ObterObra(ep.AnilistId);
+            var restaurado = RetradutorLegendasService.RestaurarBackupLegendaErradaSeExistir(
+                ep, obra?.CanonicalTitle, _libraryDir, _fs);
+            if (!string.IsNullOrWhiteSpace(restaurado))
+            {
+                var epRestaurado = ep with
+                {
+                    Status = ep.IsWatched ? EpisodeStatus.Assistido : EpisodeStatus.ProntoParaAssistir,
+                    ProcessedFilePath = restaurado,
+                    RetryCount = 0,
+                    LastAttemptAtUtc = null,
+                    ErrorMessage = null,
+                };
+                _repo.SalvarEpisodio(epRestaurado);
+                processadosIds.Add(ep.EpisodeId);
+                reprocessados.Add(epRestaurado);
+                continue;
+            }
+
             var rawRec = !string.IsNullOrWhiteSpace(ep.RawFilePath) && _fs.ArquivoExiste(ep.RawFilePath)
                 ? ep.RawFilePath
                 : null;
 
             if (rawRec is null && !string.IsNullOrEmpty(ep.TorrentHash))
             {
-                var obra = _repo.ObterObra(ep.AnilistId);
                 var seasonNum = CoordenadorBatchesService.ObterTemporadaObra(_repo, obra);
+                var recapPolicy = obra?.Profile.RecapPolicy ?? RecapPolicy.Ignorar;
                 var candRaw = await _downloader.ObterArquivoEpisodioAsync(
-                    ep.TorrentHash, ep.EpisodeNumber, seasonNum, ct).ConfigureAwait(false);
+                    ep.TorrentHash, ep.EpisodeNumber, seasonNum, ct, recapPolicy).ConfigureAwait(false);
                 if (!string.IsNullOrWhiteSpace(candRaw) && _fs.ArquivoExiste(candRaw))
                 {
                     rawRec = candRaw;
@@ -61,6 +85,8 @@ public sealed class AuditoriaBibliotecaService
                 {
                     Status = EpisodeStatus.TraduzindoLegenda,
                     RawFilePath = rawRec,
+                    RetryCount = 0,
+                    LastAttemptAtUtc = null,
                     ErrorMessage = null,
                 };
                 _repo.SalvarEpisodio(epTrad);

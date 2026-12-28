@@ -97,4 +97,100 @@ public sealed class QBittorrentManagedTests : IDisposable
         Assert.Contains(@"General\NoSplashScreen=true", iniTexto, StringComparison.Ordinal);
         Assert.Contains(@"General\CloseToTray=true", iniTexto, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task GarantirPerfilECredenciais_ComSocketQbGerenciadoAtivoNaPorta_PreservaPortaSemReescreverIni()
+    {
+        var profileDir = Path.Combine(_tempDir, "perfil_ativo");
+        const string usuario = "ace";
+        const string senha = "senha_segura_perfil_gerenciado";
+
+        using var listener = AbrirListenerNaFaixaPadraoOuEfemera(out var portaAtiva);
+        using var cts = new CancellationTokenSource();
+        var servidorFakeTask = SimularWebUiQbGerenciadoAsync(listener, usuario, senha, cts.Token);
+
+        try
+        {
+            var hash = QBittorrentPbkdf2.GerarHashPbkdf2(senha);
+            QBittorrentIniManager.GarantirConfiguracaoIni(profileDir, portaAtiva, usuario, hash);
+            var urlConfigurada = $"http://127.0.0.1:{portaAtiva}";
+
+            var detector = new DetectorFerramentas(_tempDir, envGetter: _ => null);
+            var mgr = new QBittorrentProcessManager(detector, sleeper: _ => { });
+
+            var prep = mgr.GarantirPerfilECredenciais(profileDir, urlConfigurada, usuario, senha);
+
+            Assert.Equal(portaAtiva, prep.Porta);
+            Assert.Equal(urlConfigurada, prep.Url);
+            Assert.False(prep.AlterouCredenciais);
+
+            var linhas = QBittorrentIniManager.LerLinhasIniQt(prep.IniPath);
+            Assert.Equal(
+                portaAtiva.ToString(global::System.Globalization.CultureInfo.InvariantCulture),
+                QBittorrentIniManager.LerValorChaveIni(linhas, "Preferences", @"WebUI\Port"));
+        }
+        finally
+        {
+            await cts.CancelAsync();
+            listener.Stop();
+            try { await servidorFakeTask; } catch { }
+        }
+    }
+
+    private static global::System.Net.Sockets.TcpListener AbrirListenerNaFaixaPadraoOuEfemera(out int porta)
+    {
+        for (var p = QBittorrentProcessManager.PortaWebUiPadrao; p <= QBittorrentProcessManager.PortaWebUiMax; p++)
+        {
+            try
+            {
+                var l = new global::System.Net.Sockets.TcpListener(global::System.Net.IPAddress.Loopback, p);
+                l.Start();
+                porta = p;
+                return l;
+            }
+            catch
+            {
+                // Tenta próxima porta caso 18080 já esteja em uso real na máquina de dev.
+            }
+        }
+
+        var fallback = new global::System.Net.Sockets.TcpListener(global::System.Net.IPAddress.Loopback, 0);
+        fallback.Start();
+        porta = ((global::System.Net.IPEndPoint)fallback.LocalEndpoint).Port;
+        return fallback;
+    }
+
+    private static async Task SimularWebUiQbGerenciadoAsync(
+        global::System.Net.Sockets.TcpListener listener,
+        string usuarioEsperado,
+        string senhaEsperada,
+        CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            global::System.Net.Sockets.TcpClient client;
+            try
+            {
+                client = await listener.AcceptTcpClientAsync(ct);
+            }
+            catch
+            {
+                break;
+            }
+
+            using (client)
+            await using (var stream = client.GetStream())
+            {
+                var buffer = new byte[4096];
+                var lidos = await stream.ReadAsync(buffer, ct);
+                var reqTexto = global::System.Text.Encoding.UTF8.GetString(buffer, 0, lidos);
+                var autenticado = reqTexto.Contains($"username={Uri.EscapeDataString(usuarioEsperado)}", StringComparison.Ordinal)
+                    && reqTexto.Contains($"password={Uri.EscapeDataString(senhaEsperada)}", StringComparison.Ordinal);
+                var corpo = autenticado ? "Ok." : "Fails.";
+                var resp = $"HTTP/1.1 200 OK\r\nServer: qBittorrent\r\nContent-Type: text/plain\r\nContent-Length: {corpo.Length}\r\nConnection: close\r\n\r\n{corpo}";
+                var respBytes = global::System.Text.Encoding.ASCII.GetBytes(resp);
+                await stream.WriteAsync(respBytes, ct);
+            }
+        }
+    }
 }

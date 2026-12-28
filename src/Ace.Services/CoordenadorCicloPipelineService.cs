@@ -6,11 +6,14 @@ namespace Ace.Services;
 /// <summary>Executa ciclos atômicos do pipeline de episódios, downloads e monitoramento do player.</summary>
 public sealed class CoordenadorCicloPipelineService : IDisposable
 {
+    private static readonly TimeSpan TimeoutLockManual = TimeSpan.FromSeconds(15);
+
     private readonly IRepositoryPort _repo;
     private readonly PipelineEpisodiosService _pipeline;
     private readonly GerenciadorPlayerService _playerMgr;
     private readonly SubstituicaoPtService? _substituicaoPt;
     private readonly SemaphoreSlim _cicloLock;
+    private readonly bool _ownsLock;
     private readonly Action<AppEvent> _emitirEvento;
 
     public CoordenadorCicloPipelineService(
@@ -25,6 +28,7 @@ public sealed class CoordenadorCicloPipelineService : IDisposable
         _pipeline = pipeline;
         _playerMgr = playerMgr;
         _emitirEvento = emitirEvento;
+        _ownsLock = cicloLock is null;
         _cicloLock = cicloLock ?? new SemaphoreSlim(1, 1);
         _substituicaoPt = substituicaoPt;
     }
@@ -48,11 +52,22 @@ public sealed class CoordenadorCicloPipelineService : IDisposable
         CancellationToken ct = default) =>
         _pipeline.ObterProgressosDownloadAsync(episodios, ct);
 
-    public async Task<Dictionary<string, int>> ExecutarCicloSchedulerAsync(
+    public Task<Dictionary<string, int>> ExecutarCicloSchedulerAsync(
         DateTimeOffset? agoraUtc = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        ExecutarCicloCoreAsync(agoraUtc, TimeSpan.Zero, ct);
+
+    public Task<Dictionary<string, int>> ExecutarCicloManualAsync(
+        DateTimeOffset? agoraUtc = null,
+        CancellationToken ct = default) =>
+        ExecutarCicloCoreAsync(agoraUtc, TimeoutLockManual, ct);
+
+    private async Task<Dictionary<string, int>> ExecutarCicloCoreAsync(
+        DateTimeOffset? agoraUtc,
+        TimeSpan esperaLock,
+        CancellationToken ct)
     {
-        if (!await _cicloLock.WaitAsync(0, ct).ConfigureAwait(false))
+        if (!await _cicloLock.WaitAsync(esperaLock, ct).ConfigureAwait(false))
         {
             return new Dictionary<string, int>(StringComparer.Ordinal)
             {
@@ -67,11 +82,13 @@ public sealed class CoordenadorCicloPipelineService : IDisposable
         {
             var promovidos = _pipeline.PromoverEpisodiosExibidos(agoraUtc);
             var buscados = await _pipeline.ProcessarJanelaDeBuscaAsync(agoraUtc, ct).ConfigureAwait(false);
-            var processados = await _pipeline.ProcessarDownloadsELegendasAsync(ct).ConfigureAwait(false);
+            var processados = await _pipeline.ProcessarDownloadsELegendasAsync(agoraUtc, ct).ConfigureAwait(false);
             var substituidos = _substituicaoPt is not null
                 ? await _substituicaoPt.ProcessarSubstituicoesAtivasAsync(ct).ConfigureAwait(false)
                 : [];
-            var epPlayer = await _playerMgr.MonitorarSessaoPlayerAtivaAsync(ct).ConfigureAwait(false);
+            var epPlayer = _playerMgr.MonitorDedicadoAtivo
+                ? null
+                : await _playerMgr.MonitorarSessaoPlayerAtivaAsync(ct).ConfigureAwait(false);
 
             var ids = new HashSet<string>(StringComparer.Ordinal);
             foreach (var ep in promovidos.Concat(buscados).Concat(processados).Concat(substituidos))
@@ -84,7 +101,11 @@ public sealed class CoordenadorCicloPipelineService : IDisposable
 
             foreach (var ep in promovidos.Concat(buscados).Concat(processados).Concat(substituidos).Concat(emDl))
             {
-                _emitirEvento(new EpisodioAtualizado(ep));
+                var vigente = _repo.ObterEpisodio(ep.EpisodeId);
+                if (vigente is not null)
+                {
+                    _emitirEvento(new EpisodioAtualizado(vigente));
+                }
             }
             if (epPlayer is not null)
             {
@@ -113,14 +134,27 @@ public sealed class CoordenadorCicloPipelineService : IDisposable
         bool forcarFuturo = false,
         CancellationToken ct = default)
     {
-        var ep = _repo.ObterEpisodio(episodeId);
-        if (ep is null)
+        if (!await _cicloLock.WaitAsync(TimeoutLockManual, ct).ConfigureAwait(false))
         {
-            return null;
+            _emitirEvento(new LogEmitido("INFO", "Aguarde a conclusão do processamento em andamento antes de forçar nova busca."));
+            return _repo.ObterEpisodio(episodeId);
         }
-        var atualizado = await _pipeline.BuscarEEnfileirarEpisodioAsync(
-            ep, forcarFuturo: forcarFuturo, ct: ct).ConfigureAwait(false);
-        return NotificarEp(atualizado);
+
+        try
+        {
+            var ep = _repo.ObterEpisodio(episodeId);
+            if (ep is null)
+            {
+                return null;
+            }
+            var atualizado = await _pipeline.BuscarEEnfileirarEpisodioAsync(
+                ep, forcarFuturo: forcarFuturo, ct: ct, ignorarEsperaBackoff: true).ConfigureAwait(false);
+            return NotificarEp(_repo.ObterEpisodio(episodeId) ?? atualizado);
+        }
+        finally
+        {
+            _cicloLock.Release();
+        }
     }
 
     public TrackedEpisode? ResetarErroEpisodio(string episodeId)
@@ -147,7 +181,8 @@ public sealed class CoordenadorCicloPipelineService : IDisposable
                 Status = EpisodeStatus.TraduzindoLegenda,
                 ErrorMessage = null,
             }));
-            return NotificarEp(await _pipeline.ForcarTraducaoEpisodioAsync(ep, ct).ConfigureAwait(false));
+            var res = await _pipeline.ForcarTraducaoEpisodioAsync(ep, ct).ConfigureAwait(false);
+            return NotificarEp(_repo.ObterEpisodio(episodeId) ?? res);
         }
         finally
         {
@@ -155,7 +190,13 @@ public sealed class CoordenadorCicloPipelineService : IDisposable
         }
     }
 
-    public void Dispose() => _cicloLock.Dispose();
+    public void Dispose()
+    {
+        if (_ownsLock)
+        {
+            _cicloLock.Dispose();
+        }
+    }
 
     private TrackedEpisode? NotificarEp(TrackedEpisode? ep)
     {

@@ -10,12 +10,14 @@ public sealed class GerenciadorPlayerService
     private readonly IFileSystemPort _fs;
     private readonly Action<AppEvent> _emitirEvento;
     private readonly Func<bool> _autoDeleteProvider;
+    private readonly SemaphoreSlim _playerLock = new(1, 1);
     private IPlayerPort _player;
     private IDownloaderPort? _downloader;
     private string _libraryDir;
     private string? _tempDownloadsDir;
 
     public string? ActivePlayerEpisodeId { get; private set; }
+    public bool MonitorDedicadoAtivo { get; set; }
 
     public GerenciadorPlayerService(
         IRepositoryPort repo,
@@ -50,78 +52,94 @@ public sealed class GerenciadorPlayerService
         bool fromBeginning = false,
         CancellationToken ct = default)
     {
-        var ep = _repo.ObterEpisodio(episodeId);
-        if (ep is null || string.IsNullOrWhiteSpace(ep.ProcessedFilePath))
+        await _playerLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            return false;
+            var ep = _repo.ObterEpisodio(episodeId);
+            if (ep is null || string.IsNullOrWhiteSpace(ep.ProcessedFilePath))
+            {
+                return false;
+            }
+
+            var reiniciar = fromBeginning
+                || ep.IsWatched
+                || ep.Status == EpisodeStatus.Assistido
+                || ep.PlaybackRatio >= Formatadores.LimiarAssistidoRatio;
+
+            var startMs = reiniciar ? 0 : ep.PlaybackPositionMs;
+            if (!await _player.ReproduzirAsync(ep.ProcessedFilePath, startMs, ct).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            ActivePlayerEpisodeId = episodeId;
+            if (ep.Status == EpisodeStatus.ProntoParaAssistir)
+            {
+                _repo.SalvarEpisodio(ep.ComStatus(EpisodeStatus.EmAndamento));
+            }
+
+            var novos = await GerenciadorOnDemandService.VerificarEAvancarJanelaAsync(
+                ep.AnilistId, _repo, downloader: _downloader, ct: ct).ConfigureAwait(false);
+            foreach (var n in novos)
+            {
+                _emitirEvento(new EpisodioAtualizado(n));
+            }
+            return true;
         }
-
-        var reiniciar = fromBeginning
-            || ep.IsWatched
-            || ep.Status == EpisodeStatus.Assistido
-            || ep.PlaybackRatio >= Formatadores.LimiarAssistidoRatio;
-
-        var startMs = reiniciar ? 0 : ep.PlaybackPositionMs;
-        if (!await _player.ReproduzirAsync(ep.ProcessedFilePath, startMs, ct).ConfigureAwait(false))
+        finally
         {
-            return false;
+            _playerLock.Release();
         }
-
-        ActivePlayerEpisodeId = episodeId;
-        if (ep.Status == EpisodeStatus.ProntoParaAssistir)
-        {
-            _repo.SalvarEpisodio(ep.ComStatus(EpisodeStatus.EmAndamento));
-        }
-
-        var novos = await GerenciadorOnDemandService.VerificarEAvancarJanelaAsync(
-            ep.AnilistId, _repo, downloader: _downloader, ct: ct).ConfigureAwait(false);
-        foreach (var n in novos)
-        {
-            _emitirEvento(new EpisodioAtualizado(n));
-        }
-        return true;
     }
 
     public async Task<TrackedEpisode?> MonitorarSessaoPlayerAtivaAsync(CancellationToken ct = default)
     {
-        var epId = ActivePlayerEpisodeId;
-        if (string.IsNullOrEmpty(epId))
+        await _playerLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            return null;
-        }
-
-        var epAtual = _repo.ObterEpisodio(epId);
-        if (epAtual is null)
-        {
-            ActivePlayerEpisodeId = null;
-            return null;
-        }
-
-        var status = await _player.ObterStatusReproducaoAsync(ct).ConfigureAwait(false);
-        var mesmoArquivo = ArquivoCorrespondeAoEpisodio(status.Filepath, epAtual);
-        TrackedEpisode? atualizado = null;
-
-        if (status.PositionMs > 0 && mesmoArquivo)
-        {
-            var dur = status.DurationMs > 0 ? status.DurationMs : epAtual.DurationMs;
-            bool? assistido = Formatadores.AtingiuLimiarAssistido(status.PositionMs, dur) ? true : null;
-            _repo.AtualizarReproducao(epId, status.PositionMs, dur, assistido);
-            atualizado = _repo.ObterEpisodio(epId);
-        }
-
-        if (!status.IsRunning || (!string.IsNullOrEmpty(status.Filepath) && !mesmoArquivo))
-        {
-            ActivePlayerEpisodeId = null;
-            var epFinal = atualizado ?? epAtual;
-            if (mesmoArquivo
-                && epFinal.IsWatched
-                && !string.IsNullOrWhiteSpace(epFinal.ProcessedFilePath)
-                && _autoDeleteProvider())
+            var epId = ActivePlayerEpisodeId;
+            if (string.IsNullOrEmpty(epId))
             {
-                atualizado = await ConcluirEpisodioAsync(epId, excluirVideo: true, ct).ConfigureAwait(false);
+                return null;
             }
+
+            var epAtual = _repo.ObterEpisodio(epId);
+            if (epAtual is null)
+            {
+                ActivePlayerEpisodeId = null;
+                return null;
+            }
+
+            var status = await _player.ObterStatusReproducaoAsync(ct).ConfigureAwait(false);
+            var mesmoArquivo = ArquivoCorrespondeAoEpisodio(status.Filepath, epAtual);
+            TrackedEpisode? atualizado = null;
+
+            if (status.PositionMs > 0 && mesmoArquivo)
+            {
+                var dur = status.DurationMs > 0 ? status.DurationMs : epAtual.DurationMs;
+                bool? assistido = Formatadores.AtingiuLimiarAssistido(status.PositionMs, dur) ? true : null;
+                _repo.AtualizarReproducao(epId, status.PositionMs, dur, assistido);
+                atualizado = _repo.ObterEpisodio(epId);
+            }
+
+            if (!status.IsRunning || (!string.IsNullOrEmpty(status.Filepath) && !mesmoArquivo))
+            {
+                ActivePlayerEpisodeId = null;
+                var epFinal = atualizado ?? epAtual;
+                if (mesmoArquivo
+                    && epFinal.IsWatched
+                    && !string.IsNullOrWhiteSpace(epFinal.ProcessedFilePath)
+                    && _autoDeleteProvider())
+                {
+                    atualizado = await ConcluirEpisodioCoreAsync(epId, excluirVideo: true, ct).ConfigureAwait(false);
+                }
+            }
+            return atualizado;
         }
-        return atualizado;
+        finally
+        {
+            _playerLock.Release();
+        }
     }
 
     public void EncerrarPlayerAtivoSeEpisodio(string episodeId)
@@ -141,6 +159,19 @@ public sealed class GerenciadorPlayerService
     }
 
     public async Task<bool> ExcluirVideoBibliotecaAsync(TrackedEpisode ep, CancellationToken ct = default)
+    {
+        await _playerLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await ExcluirVideoBibliotecaCoreAsync(ep, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _playerLock.Release();
+        }
+    }
+
+    private async Task<bool> ExcluirVideoBibliotecaCoreAsync(TrackedEpisode ep, CancellationToken ct)
     {
         if (!string.IsNullOrWhiteSpace(ep.ProcessedFilePath))
         {
@@ -196,37 +227,55 @@ public sealed class GerenciadorPlayerService
         bool excluirVideo = false,
         CancellationToken ct = default)
     {
+        await _playerLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await ConcluirEpisodioCoreAsync(episodeId, excluirVideo, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _playerLock.Release();
+        }
+    }
+
+    private async Task<TrackedEpisode?> ConcluirEpisodioCoreAsync(
+        string episodeId,
+        bool excluirVideo,
+        CancellationToken ct)
+    {
         var ep = _repo.ObterEpisodio(episodeId);
         if (ep is null)
         {
             return null;
         }
 
-        if (excluirVideo
-            && (!string.IsNullOrWhiteSpace(ep.ProcessedFilePath)
-                || !string.IsNullOrWhiteSpace(ep.RawFilePath)
-                || !string.IsNullOrWhiteSpace(ep.TorrentHash)))
-        {
-            await ExcluirVideoBibliotecaAsync(ep, ct).ConfigureAwait(false);
-        }
-
-        var epAtualizado = _repo.ObterEpisodio(episodeId) ?? ep;
-        var novo = epAtualizado with
+        var marcado = ep with
         {
             IsWatched = true,
             Status = EpisodeStatus.Assistido,
             ErrorMessage = null,
         };
-        _repo.SalvarEpisodio(novo);
-        _emitirEvento(new EpisodioAtualizado(novo));
+        _repo.SalvarEpisodio(marcado);
 
+        // Avança janela OnDemand ANTES de avaliar limpeza para preservar torrents Batch compartilhados com o próximo episódio.
         var novos = await GerenciadorOnDemandService.VerificarEAvancarJanelaAsync(
             ep.AnilistId, _repo, downloader: _downloader, ct: ct).ConfigureAwait(false);
+
+        if (excluirVideo
+            && (!string.IsNullOrWhiteSpace(marcado.ProcessedFilePath)
+                || !string.IsNullOrWhiteSpace(marcado.RawFilePath)
+                || !string.IsNullOrWhiteSpace(marcado.TorrentHash)))
+        {
+            await ExcluirVideoBibliotecaCoreAsync(marcado, ct).ConfigureAwait(false);
+        }
+
+        var final = _repo.ObterEpisodio(episodeId) ?? marcado;
+        _emitirEvento(new EpisodioAtualizado(final));
         foreach (var n in novos)
         {
             _emitirEvento(new EpisodioAtualizado(n));
         }
-        return novo;
+        return final;
     }
 
     public async Task<TrackedEpisode?> AlternarEpisodioAssistidoAsync(
@@ -235,38 +284,46 @@ public sealed class GerenciadorPlayerService
         DateTimeOffset? agoraUtc = null,
         CancellationToken ct = default)
     {
-        var ep = _repo.ObterEpisodio(episodeId);
-        if (ep is null)
+        await _playerLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            return null;
-        }
-
-        var statusDesmarcado = !string.IsNullOrWhiteSpace(ep.ProcessedFilePath)
-            ? EpisodeStatus.ProntoParaAssistir
-            : (Formatadores.EpisodioLiberadoParaBusca(ep.AiringAtUtc, agoraUtc)
-                ? EpisodeStatus.NaJanelaDeBusca
-                : EpisodeStatus.AguardandoExibicao);
-
-        var novo = ep with
-        {
-            IsWatched = watched,
-            Status = watched ? EpisodeStatus.Assistido : statusDesmarcado,
-            PlaybackPositionMs = watched ? ep.PlaybackPositionMs : 0,
-            ErrorMessage = null,
-        };
-        _repo.SalvarEpisodio(novo);
-        _emitirEvento(new EpisodioAtualizado(novo));
-
-        if (watched)
-        {
-            var novos = await GerenciadorOnDemandService.VerificarEAvancarJanelaAsync(
-                ep.AnilistId, _repo, agoraUtc, _downloader, ct).ConfigureAwait(false);
-            foreach (var n in novos)
+            var ep = _repo.ObterEpisodio(episodeId);
+            if (ep is null)
             {
-                _emitirEvento(new EpisodioAtualizado(n));
+                return null;
             }
+
+            var statusDesmarcado = !string.IsNullOrWhiteSpace(ep.ProcessedFilePath)
+                ? EpisodeStatus.ProntoParaAssistir
+                : (Formatadores.EpisodioLiberadoParaBusca(ep.AiringAtUtc, agoraUtc)
+                    ? EpisodeStatus.NaJanelaDeBusca
+                    : EpisodeStatus.AguardandoExibicao);
+
+            var novo = ep with
+            {
+                IsWatched = watched,
+                Status = watched ? EpisodeStatus.Assistido : statusDesmarcado,
+                PlaybackPositionMs = watched ? ep.PlaybackPositionMs : 0,
+                ErrorMessage = null,
+            };
+            _repo.SalvarEpisodio(novo);
+            _emitirEvento(new EpisodioAtualizado(novo));
+
+            if (watched)
+            {
+                var novos = await GerenciadorOnDemandService.VerificarEAvancarJanelaAsync(
+                    ep.AnilistId, _repo, agoraUtc, _downloader, ct).ConfigureAwait(false);
+                foreach (var n in novos)
+                {
+                    _emitirEvento(new EpisodioAtualizado(n));
+                }
+            }
+            return novo;
         }
-        return novo;
+        finally
+        {
+            _playerLock.Release();
+        }
     }
 
     private static bool ArquivoCorrespondeAoEpisodio(string? filepathPlayer, TrackedEpisode? ep)

@@ -12,9 +12,12 @@ public sealed record ReleaseCandidatoPontuado(
 /// <summary>Lista releases candidatos no indexador e enfileira manualmente um torrent escolhido pelo usuário.</summary>
 public sealed class SelecaoManualReleaseService
 {
+    private static readonly TimeSpan TimeoutLockManual = TimeSpan.FromSeconds(15);
+
     private readonly IRepositoryPort _repo;
-    private readonly IIndexerPort _indexer;
     private readonly IFileSystemPort _fs;
+    private readonly SemaphoreSlim? _cicloLock;
+    private IIndexerPort _indexer;
     private IDownloaderPort _downloader;
     private string _libraryDir;
     private string? _tempDownloadsDir;
@@ -25,7 +28,8 @@ public sealed class SelecaoManualReleaseService
         IDownloaderPort downloader,
         IFileSystemPort fileSystem,
         string libraryDir,
-        string? tempDownloadsDir = null)
+        string? tempDownloadsDir = null,
+        SemaphoreSlim? cicloLock = null)
     {
         _repo = repo;
         _indexer = indexer;
@@ -33,9 +37,12 @@ public sealed class SelecaoManualReleaseService
         _fs = fileSystem;
         _libraryDir = libraryDir;
         _tempDownloadsDir = tempDownloadsDir;
+        _cicloLock = cicloLock;
     }
 
     public void DefinirDownloader(IDownloaderPort downloader) => _downloader = downloader;
+
+    public void DefinirIndexer(IIndexerPort indexer) => _indexer = indexer;
 
     public void DefinirLibraryDir(string novoDir) => _libraryDir = novoDir;
 
@@ -110,41 +117,62 @@ public sealed class SelecaoManualReleaseService
         ReleaseCandidate candidato,
         CancellationToken ct = default)
     {
-        var ep = _repo.ObterEpisodio(episodeId);
-        var obra = ep is null ? null : _repo.ObterObra(ep.AnilistId);
-        if (ep is null || obra is null || string.IsNullOrWhiteSpace(candidato.MagnetUrl))
+        var adquiriu = false;
+        if (_cicloLock is not null)
         {
-            return null;
+            adquiriu = await _cicloLock.WaitAsync(TimeoutLockManual, ct).ConfigureAwait(false);
+            if (!adquiriu)
+            {
+                throw new InvalidOperationException("Aguarde a conclusão do ciclo atual antes de enfileirar manualmente.");
+            }
         }
 
-        var caminhoTemp = CaminhosPipeline.ObterPastaTempDownloads(_libraryDir, obra.CanonicalTitle, _tempDownloadsDir);
-        _fs.GarantirDiretorio(caminhoTemp);
-
-        var infoHash = await _downloader.AdicionarTorrentAsync(candidato.MagnetUrl, caminhoTemp, null, ct)
-            .ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(infoHash))
+        try
         {
-            throw new InvalidOperationException(
-                "O qBittorrent não aceitou o torrent selecionado. Verifique se o serviço está online.");
+            var ep = _repo.ObterEpisodio(episodeId);
+            var obra = ep is null ? null : _repo.ObterObra(ep.AnilistId);
+            if (ep is null || obra is null || string.IsNullOrWhiteSpace(candidato.MagnetUrl))
+            {
+                return null;
+            }
+
+            var caminhoTemp = CaminhosPipeline.ObterPastaTempDownloads(_libraryDir, obra.CanonicalTitle, _tempDownloadsDir);
+            _fs.GarantirDiretorio(caminhoTemp);
+
+            var infoHash = await _downloader.AdicionarTorrentAsync(candidato.MagnetUrl, caminhoTemp, null, ct)
+                .ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(infoHash))
+            {
+                throw new InvalidOperationException(
+                    "O qBittorrent não aceitou o torrent selecionado. Verifique se o serviço está online.");
+            }
+
+            var atualizado = ep with
+            {
+                Status = EpisodeStatus.Baixando,
+                TorrentHash = infoHash,
+                RetryCount = 0,
+                ErrorMessage = null,
+            };
+            var salvo = PersistenciaEpisodioHelper.SalvarPosIoPreservandoEstado(_repo, atualizado);
+            if (salvo is null)
+            {
+                return null;
+            }
+
+            if (candidato.IsBatch)
+            {
+                PropagarBatchManual(obra.AnilistId, ep.EpisodeId, infoHash, candidato);
+                await CoordenadorBatchesService.SincronizarPrioridadesSeletivasAsync(
+                    _repo, _downloader, obra.AnilistId, infoHash, ct).ConfigureAwait(false);
+            }
+
+            return salvo;
         }
-
-        var atualizado = ep with
+        finally
         {
-            Status = EpisodeStatus.Baixando,
-            TorrentHash = infoHash,
-            RetryCount = 0,
-            ErrorMessage = null,
-        };
-        _repo.SalvarEpisodio(atualizado);
-
-        if (candidato.IsBatch)
-        {
-            PropagarBatchManual(obra.AnilistId, ep.EpisodeId, infoHash, candidato);
-            await CoordenadorBatchesService.SincronizarPrioridadesSeletivasAsync(
-                _repo, _downloader, obra.AnilistId, infoHash, ct).ConfigureAwait(false);
+            if (adquiriu) { _cicloLock!.Release(); }
         }
-
-        return atualizado;
     }
 
     private void PropagarBatchManual(
@@ -173,7 +201,7 @@ public sealed class SelecaoManualReleaseService
                 continue;
             }
 
-            _repo.SalvarEpisodio(outro with
+            PersistenciaEpisodioHelper.SalvarPosIoPreservandoEstado(_repo, outro with
             {
                 Status = EpisodeStatus.Baixando,
                 TorrentHash = infoHash,
