@@ -35,6 +35,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
 RestartApplications=no
+AppMutex=Local\ACE_MediaPVR_SingleInstance_Mutex
 UninstallDisplayIcon={app}\ACE.exe
 UninstallDisplayName=ACE
 #ifdef SetupIcon

@@ -52,11 +52,19 @@ public sealed class AniListGraphQlAdapter : IMetadataPort, IDisposable
             using var doc = await ExecutarGraphQlAsync(AniListQueries.QueryTemporada, vars, ct).ConfigureAwait(false);
             if (doc is null || !doc.RootElement.TryGetProperty("Page", out var pageEl))
             {
+                if (pagina > 1)
+                {
+                    throw new HttpRequestException($"Falha ao paginar catálogo sazonal do AniList na página {pagina}.");
+                }
                 break;
             }
 
             if (!pageEl.TryGetProperty("media", out var mediaEl) || mediaEl.ValueKind != JsonValueKind.Array)
             {
+                if (pagina > 1)
+                {
+                    throw new HttpRequestException($"Payload inválido ao paginar catálogo sazonal do AniList na página {pagina}.");
+                }
                 break;
             }
 
@@ -213,11 +221,11 @@ public sealed class AniListGraphQlAdapter : IMetadataPort, IDisposable
         }
 
         return new CalendarioObraAniList(
-            Episodes: GetNullableInt(media, "episodes"),
-            Status: GetNullableString(media, "status"),
-            NextEpisodeNumber: nextEp,
-            NextAiringAtUtc: nextAt,
-            AiringSchedule: mapa);
+            episodes: GetNullableInt(media, "episodes"),
+            status: GetNullableString(media, "status"),
+            nextEpisodeNumber: nextEp,
+            nextAiringAtUtc: nextAt,
+            airingSchedule: mapa);
     }
 
     public async Task<IReadOnlyList<string>> BuscarPersonagensAsync(string externalId, CancellationToken ct = default)
@@ -257,9 +265,16 @@ public sealed class AniListGraphQlAdapter : IMetadataPort, IDisposable
         return nomes.OrderByDescending(n => n.Length).ToArray();
     }
 
+    private const int LimiteBytesCapa = 5 * 1024 * 1024;
+
     public async Task<string?> BaixarCapaAsync(int anilistId, string? coverUrl, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(coverUrl))
+        {
+            return null;
+        }
+        if (!Uri.TryCreate(coverUrl.Trim(), UriKind.Absolute, out var uri)
+            || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -271,7 +286,7 @@ public sealed class AniListGraphQlAdapter : IMetadataPort, IDisposable
 
         using var resp = await HttpRetryHelper.SendWithRetryAsync(
             _httpClient,
-            () => new HttpRequestMessage(HttpMethod.Get, coverUrl),
+            () => new HttpRequestMessage(HttpMethod.Get, uri),
             maxRetries: 2,
             delayAsync: _delayAsync,
             ct: ct).ConfigureAwait(false);
@@ -280,8 +295,56 @@ public sealed class AniListGraphQlAdapter : IMetadataPort, IDisposable
             return null;
         }
 
-        var bytes = await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        if (resp.Content.Headers.ContentLength is > LimiteBytesCapa)
+        {
+            return null;
+        }
+
+        var bytes = await LerBytesComLimiteAsync(resp.Content, LimiteBytesCapa, ct).ConfigureAwait(false);
+        if (bytes is null || !EhMagicBytesImagemValida(bytes))
+        {
+            return null;
+        }
         return _coverCache.ArmazenarCapa(anilistId, bytes);
+    }
+
+    private static async Task<byte[]?> LerBytesComLimiteAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        var buffer = new byte[16384];
+        int lidos;
+        while ((lidos = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            if (ms.Length + lidos > maxBytes)
+            {
+                return null;
+            }
+            ms.Write(buffer, 0, lidos);
+        }
+        return ms.ToArray();
+    }
+
+    private static bool EhMagicBytesImagemValida(ReadOnlySpan<byte> bytes)
+    {
+        // JPEG: FF D8 FF
+        if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+        {
+            return true;
+        }
+        // PNG: 89 50 4E 47
+        if (bytes.Length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47)
+        {
+            return true;
+        }
+        // WebP: RIFF....WEBP
+        if (bytes.Length >= 12
+            && bytes[0] == (byte)'R' && bytes[1] == (byte)'I' && bytes[2] == (byte)'F' && bytes[3] == (byte)'F'
+            && bytes[8] == (byte)'W' && bytes[9] == (byte)'E' && bytes[10] == (byte)'B' && bytes[11] == (byte)'P')
+        {
+            return true;
+        }
+        return false;
     }
 
     public void Fechar() => Dispose();

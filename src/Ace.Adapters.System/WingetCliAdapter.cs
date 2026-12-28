@@ -46,6 +46,8 @@ public sealed class WingetCliAdapter
         return psi;
     }
 
+    private const int ExitCodeJaInstaladoOuAtualizado = unchecked((int)0x8A15002B);
+
     public async Task<bool> InstalarViaWingetAsync(string pacoteId, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(pacoteId))
@@ -57,7 +59,7 @@ public sealed class WingetCliAdapter
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(_timeout);
             var exitCode = await _runner(CriarComandoInstalacao(pacoteId.Trim()), timeoutCts.Token).ConfigureAwait(false);
-            return exitCode == 0;
+            return exitCode == 0 || exitCode == ExitCodeJaInstaladoOuAtualizado;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

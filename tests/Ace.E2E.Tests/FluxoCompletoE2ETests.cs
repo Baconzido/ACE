@@ -146,9 +146,11 @@ public sealed class FluxoCompletoE2ETests : IDisposable
             psi.Environment["QBITTORRENT_PROFILE_DIR"] = Path.Combine(isoDir, "qb");
 
             using var proc = Process.Start(psi)!;
-            var stdout = await proc.StandardOutput.ReadToEndAsync();
-            var stderr = await proc.StandardError.ReadToEndAsync();
-            await proc.WaitForExitAsync();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            await Task.WhenAll(stdoutTask, stderrTask, proc.WaitForExitAsync());
+            var stdout = await stdoutTask;
+            var stderr = await stderrTask;
 
             Assert.True(proc.ExitCode == 0, $"Falha {flag} (exit {proc.ExitCode}): {stderr}\n{stdout}");
             Assert.Contains("[OK]", stdout, StringComparison.Ordinal);
@@ -183,7 +185,7 @@ public sealed class FluxoCompletoE2ETests : IDisposable
         public Task<bool> DefinirPrioridadeArquivosAsync(string h, IEnumerable<int> ids, int p, CancellationToken ct = default) => Task.FromResult(true);
         public Task<string?> ObterArquivoPrincipalAsync(string h, CancellationToken ct = default)
             => Task.FromResult(Arquivos.TryGetValue(h, out var l) ? l.FirstOrDefault()?.FullPath : null);
-        public Task<string?> ObterArquivoEpisodioAsync(string h, double ep, int? s = null, CancellationToken ct = default) => ObterArquivoPrincipalAsync(h, ct);
+        public Task<string?> ObterArquivoEpisodioAsync(string h, double ep, int? s = null, CancellationToken ct = default, RecapPolicy recapPolicy = RecapPolicy.Ignorar) => ObterArquivoPrincipalAsync(h, ct);
         public Task<bool> EstaConcluidoParaProcessamentoAsync(string h, double? ep = null, CancellationToken ct = default)
             => Task.FromResult(Torrents.TryGetValue(h, out var st) && st.Progress >= 1.0 && st.State == "uploading");
         public Task<bool> MoverTorrentAsync(string h, string p, CancellationToken ct = default) => Task.FromResult(true);

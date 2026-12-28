@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Xml.Linq;
 using Ace.Adapters.Persistence;
 using Ace.Domain;
 using Ace.Ports;
@@ -131,5 +132,44 @@ public sealed class ArchitectureTests
         }
 
         Assert.True(violacoes.Count == 0, $"Arquivos acima de 250 linhas: {string.Join("; ", violacoes)}");
+    }
+
+    [Fact]
+    public void CsprojCamadasNucleo_NaoDevemDeclararReferenciasProibidas()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "ACE.sln")))
+        {
+            dir = dir.Parent;
+        }
+        Assert.NotNull(dir);
+
+        var regras = new (string NomeProjeto, string[] ProjetosPermitidos)[]
+        {
+            ("Ace.Domain", []),
+            ("Ace.Ports", ["Ace.Domain"]),
+            ("Ace.Services", ["Ace.Domain", "Ace.Ports"]),
+            ("Ace.Presentation", ["Ace.Domain", "Ace.Ports"]),
+        };
+
+        foreach (var (nome, permitidos) in regras)
+        {
+            var csprojPath = Path.Combine(dir!.FullName, "src", nome, $"{nome}.csproj");
+            var doc = XDocument.Load(csprojPath);
+            var projRefs = doc.Descendants("ProjectReference")
+                .Select(e => Path.GetFileNameWithoutExtension(e.Attribute("Include")?.Value ?? string.Empty))
+                .ToArray();
+            var pkgRefs = doc.Descendants("PackageReference")
+                .Select(e => e.Attribute("Include")?.Value ?? string.Empty)
+                .ToArray();
+
+            foreach (var pref in projRefs)
+            {
+                Assert.True(permitidos.Contains(pref, StringComparer.OrdinalIgnoreCase), $"{nome}.csproj possui ProjectReference proibida: {pref}");
+            }
+            Assert.DoesNotContain(pkgRefs, p => p.Contains("Avalonia", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(pkgRefs, p => p.Contains("Sqlite", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(pkgRefs, p => p.Contains("System.Net.Http", StringComparison.OrdinalIgnoreCase));
+        }
     }
 }

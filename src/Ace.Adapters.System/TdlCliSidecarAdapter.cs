@@ -134,10 +134,10 @@ public sealed class TdlCliSidecarAdapter : IPostProcessorPort
         var args = new List<string>
         {
             "--headless",
-            "--input", req.InputMkvPath,
-            "--output-dir", req.OutputDir,
-            "--dest", NormalizarIdiomaDestino(req.TargetLang),
-            "--anime-title", req.CanonicalAnimeTitle,
+            $"--input={req.InputMkvPath}",
+            $"--output-dir={req.OutputDir}",
+            $"--dest={NormalizarIdiomaDestino(req.TargetLang)}",
+            $"--anime-title={req.CanonicalAnimeTitle}",
             "--json-output",
         };
         if (req.SkipIfTargetExists)
@@ -150,8 +150,7 @@ public sealed class TdlCliSidecarAdapter : IPostProcessorPort
         }
         if (req.AnilistId.HasValue)
         {
-            args.Add("--anilist-id");
-            args.Add(req.AnilistId.Value.ToString(CultureInfo.InvariantCulture));
+            args.Add($"--anilist-id={req.AnilistId.Value.ToString(CultureInfo.InvariantCulture)}");
         }
         if (req.EnableWhisper)
         {
@@ -329,6 +328,9 @@ public sealed class TdlCliSidecarAdapter : IPostProcessorPort
         return resumo;
     }
 
+    private const int MaxLinhasRingBuffer = 250;
+    private const int MaxBytesRingBuffer = 64 * 1024;
+
     private static async Task<(int ExitCode, string Stdout, string Stderr)> ExecutarProcessoPadraoAsync(
         ProcessStartInfo psi,
         CancellationToken ct)
@@ -336,14 +338,13 @@ public sealed class TdlCliSidecarAdapter : IPostProcessorPort
         using var proc = Process.Start(psi)
             ?? throw new InvalidOperationException("Não foi possível iniciar o processo do tradutor.");
 
+        var stdoutTask = LerStreamLimitadoAsync(proc.StandardOutput, ct);
+        var stderrTask = LerStreamLimitadoAsync(proc.StandardError, ct);
         try
         {
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
-            var stderrTask = proc.StandardError.ReadToEndAsync(ct);
             await proc.WaitForExitAsync(ct).ConfigureAwait(false);
-            var stdout = await stdoutTask.ConfigureAwait(false);
-            var stderr = await stderrTask.ConfigureAwait(false);
-            return (proc.ExitCode, stdout, stderr);
+            await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+            return (proc.ExitCode, await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
         }
         catch (OperationCanceledException)
         {
@@ -358,7 +359,38 @@ public sealed class TdlCliSidecarAdapter : IPostProcessorPort
             {
                 // Processo pode já ter encerrado durante a tentativa de kill.
             }
+            try
+            {
+                await Task.WhenAll(stdoutTask, stderrTask).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Observa exceções das tasks de leitura após cancelamento/kill.
+            }
             throw;
         }
+    }
+
+    private static async Task<string> LerStreamLimitadoAsync(StreamReader reader, CancellationToken ct)
+    {
+        var ring = new Queue<string>(MaxLinhasRingBuffer);
+        var bytesAtuais = 0;
+        while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } linha)
+        {
+            var tam = Encoding.UTF8.GetByteCount(linha) + 1;
+            if (tam > MaxBytesRingBuffer)
+            {
+                linha = linha[..Math.Min(linha.Length, 2048)];
+                tam = Encoding.UTF8.GetByteCount(linha) + 1;
+            }
+            ring.Enqueue(linha);
+            bytesAtuais += tam;
+            while (ring.Count > MaxLinhasRingBuffer || (bytesAtuais > MaxBytesRingBuffer && ring.Count > 1))
+            {
+                var removida = ring.Dequeue();
+                bytesAtuais -= Encoding.UTF8.GetByteCount(removida) + 1;
+            }
+        }
+        return string.Join(Environment.NewLine, ring);
     }
 }
