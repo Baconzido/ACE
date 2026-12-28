@@ -4,36 +4,62 @@ using System.Text.RegularExpressions;
 namespace Ace.Domain;
 
 /// <summary>Resolvedor determinístico e puro de arquivos individuais dentro de pacotes Batch.</summary>
-public static class BatchFileResolver
+public static partial class BatchFileResolver
 {
+    private const int RegexTimeoutMs = 100;
+
     public static readonly IReadOnlySet<string> ExtensoesVideoSuportadas =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mkv", ".mp4", ".avi", ".m4v" };
 
-    private static readonly Regex RePastaExtra = new(
-        @"^(?:extras?|specials?|bonus|nc|oped|op|ed|menus?|previews?|trailers?|scans?|fonts?|subs?|samples?|ovas?)$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    private static readonly Regex ReArquivoExtra = new(
-        @"(?:^|[\s\-_\.\[\(])(?:ncop\d*|nced\d*|clean\s*op\d*|clean\s*ed\d*|creditless(?:\s*(?:op|ed)\d*)?|op\d+|ed\d+|pv\d*|cm\d*|trailers?\d*|menus?\d*|sample|ova\d*|oad\d*)(?:v\d+)?(?=[\s\-_\.\]\)]|\.[a-z0-9]{2,4}$|$)|(?:[-_\[\(]\s*(?:op|ed)\s*(?:[\]\)]|[-_.\s]|\.[a-z0-9]{2,4}$))",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    private static readonly Regex ReSeDireto = new(
-        @"\bS0?(\d{1,2})\s*E0*(\d+(?:\.\d+)?)(?:v\d+)?\b",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    private static readonly Regex ReNxn = new(
-        @"\b0?(\d{1,2})x0*(\d+(?:\.\d+)?)(?:v\d+)?\b",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    private static readonly Regex ReEpPrefixo = new(
-        @"(?:^|[\s\-_\.\[\(])(?:ep(?:isode)?|e)\s*0*(\d+(?:\.\d+)?)(?:v\d+)?(?=[\s\-_\.\]\)]|$)",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    private static readonly Regex ReInicioNumerico = new(
-        @"^0*(\d{1,4}(?:\.\d+)?)(?:v\d+)?(?=\s*[-_.\[\(]|$)",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
     private static readonly HashSet<double> NumerosResolucao = [360.0, 480.0, 576.0, 720.0, 1080.0, 1440.0, 2160.0];
+
+    [GeneratedRegex(
+        @"^(?:extras?|specials?|bonus|nc|oped|op|ed|menus?|previews?|trailers?|scans?|fonts?|subs?|samples?|ovas?)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex RePastaExtraRegex();
+
+    [GeneratedRegex(
+        @"(?:^|[\s\-_\.\[\(])(?:ncop\d*|nced\d*|clean\s*op\d*|clean\s*ed\d*|creditless(?:\s*(?:op|ed)\d*)?|op\d+|ed\d+|pv\d*|cm\d*|trailers?\d*|ova\d*|oad\d*)(?:v\d+)?(?=[\s\-_\.\]\)]|\.[a-z0-9]{2,4}$|$)|(?:[-_\[\(]\s*(?:op|ed)\s*(?:[\]\)]|[-_.\s]|\.[a-z0-9]{2,4}$))",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReArquivoExtraRegex();
+
+    [GeneratedRegex(
+        @"\[\s*(?:samples?|menus?)(?:\s*\d+)?\s*\]|\(\s*(?:samples?|menus?)(?:\s*\d+)?\s*\)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReSampleOuMenuEmTagRegex();
+
+    [GeneratedRegex(
+        @"^(?:samples?|menus?)(?:[\s._-]*\d+)?$|[-_]\s*(?:samples?|menus?)(?:\s*\d+)?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReSampleOuMenuSufixoIsoladoRegex();
+
+    [GeneratedRegex(
+        @"\bS0?(\d{1,2})\s*E0*(\d+(?:\.\d+)?)(?:v\d+)?\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReSeDiretoRegex();
+
+    [GeneratedRegex(
+        @"\b0?(\d{1,2})x0*(\d+(?:\.\d+)?)(?:v\d+)?\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReNxnRegex();
+
+    [GeneratedRegex(
+        @"(?:^|[\s\-_\.\[\(])(?:ep(?:isode)?|e)\s*0*(\d+(?:\.\d+)?)(?:v\d+)?(?=[\s\-_\.\]\)]|$)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReEpPrefixoRegex();
+
+    [GeneratedRegex(
+        @"^0*(\d{1,4}(?:\.\d+)?)(?:v\d+)?(?=\s*[-_.\[\(]|$)",
+        RegexOptions.CultureInvariant,
+        RegexTimeoutMs)]
+    private static partial Regex ReInicioNumericoRegex();
 
     /// <summary>Verifica se o caminho possui extensão de contêiner de vídeo suportada.</summary>
     public static bool EhArquivoVideo(string? caminho)
@@ -45,7 +71,7 @@ public static class BatchFileResolver
         return ExtensoesVideoSuportadas.Contains(Path.GetExtension(caminho));
     }
 
-    /// <summary>Identifica aberturas, encerramentos, trailers, menus, OVAs e pastas de extras.</summary>
+    /// <summary>Identifica aberturas, encerramentos, trailers, menus, OVAs e pastas de extras sem falsos positivos no título.</summary>
     public static bool EhArquivoExtra(string? relativePath)
     {
         var normalizado = (relativePath ?? string.Empty).Replace('\\', '/').Trim('/');
@@ -62,15 +88,25 @@ public static class BatchFileResolver
 
         for (var i = 0; i < partes.Length - 1; i++)
         {
-            if (RePastaExtra.IsMatch(partes[i].Trim()))
+            if (RePastaExtraRegex().IsMatch(partes[i].Trim()))
             {
                 return true;
             }
         }
-        return ReArquivoExtra.IsMatch(partes[^1]);
+
+        var nomeArq = partes[^1];
+        if (ReArquivoExtraRegex().IsMatch(nomeArq) || ReSampleOuMenuEmTagRegex().IsMatch(nomeArq))
+        {
+            return true;
+        }
+
+        var semExt = Path.GetFileNameWithoutExtension(nomeArq);
+        var semTags = ReleaseSanitizacao.RemoverTagsColchetesEParenteses(
+            ReleaseSanitizacao.RemoverGrupoInicial(semExt)).Trim();
+        return ReSampleOuMenuSufixoIsoladoRegex().IsMatch(semTags);
     }
 
-    /// <summary>Extrai o número da temporada do arquivo ou da subpasta (ignorando pastas multi-season).</summary>
+    /// <summary>Extrai o número da temporada avaliando apenas o prefixo do título do arquivo ou subpastas.</summary>
     public static int? ExtrairTemporadaArquivo(string? relativePath)
     {
         var normalizado = (relativePath ?? string.Empty).Replace('\\', '/').Trim('/');
@@ -81,19 +117,25 @@ public static class BatchFileResolver
         }
 
         var nomeBase = Path.GetFileNameWithoutExtension(partes[^1]);
-        var mSe = ReSeDireto.Match(nomeBase);
+        var mSe = ReSeDiretoRegex().Match(nomeBase);
         if (mSe.Success)
         {
             return int.Parse(mSe.Groups[1].Value, CultureInfo.InvariantCulture);
         }
 
-        var mNxn = ReNxn.Match(nomeBase);
+        var mNxn = ReNxnRegex().Match(nomeBase);
         if (mNxn.Success)
         {
             return int.Parse(mNxn.Groups[1].Value, CultureInfo.InvariantCulture);
         }
 
-        for (var i = partes.Length - 1; i >= 0; i--)
+        var tempNomeArquivo = ExtrairTemporadaDePrefixoTitulo(nomeBase);
+        if (tempNomeArquivo.HasValue)
+        {
+            return tempNomeArquivo.Value;
+        }
+
+        for (var i = partes.Length - 2; i >= 0; i--)
         {
             var segmento = partes[i];
             var temps = ReleaseSanitizacao.ExtrairTemporadasRelease(segmento);
@@ -105,7 +147,8 @@ public static class BatchFileResolver
             {
                 continue;
             }
-            var (numObra, _) = ReleaseSanitizacao.ExtrairTemporadaDeTituloObra(Path.GetFileNameWithoutExtension(segmento));
+            var pastaSemTags = ReleaseSanitizacao.RemoverTagsColchetesEParenteses(segmento).Trim();
+            var (numObra, _) = ReleaseSanitizacao.ExtrairTemporadaDeTituloObra(pastaSemTags);
             if (numObra.HasValue)
             {
                 return numObra.Value;
@@ -125,13 +168,13 @@ public static class BatchFileResolver
             return null;
         }
 
-        var mSe = ReSeDireto.Match(semExt);
+        var mSe = ReSeDiretoRegex().Match(semExt);
         if (mSe.Success)
         {
             return double.Parse(mSe.Groups[2].Value, CultureInfo.InvariantCulture);
         }
 
-        var mNxn = ReNxn.Match(semExt);
+        var mNxn = ReNxnRegex().Match(semExt);
         if (mNxn.Success)
         {
             return double.Parse(mNxn.Groups[2].Value, CultureInfo.InvariantCulture);
@@ -143,7 +186,7 @@ public static class BatchFileResolver
             return epParser.Value;
         }
 
-        var mEp = ReEpPrefixo.Match(semExt);
+        var mEp = ReEpPrefixoRegex().Match(semExt);
         if (mEp.Success && double.TryParse(mEp.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var valEp))
         {
             if (!NumerosResolucao.Contains(valEp))
@@ -152,7 +195,7 @@ public static class BatchFileResolver
             }
         }
 
-        var mIni = ReInicioNumerico.Match(semExt.Trim());
+        var mIni = ReInicioNumericoRegex().Match(semExt.Trim());
         if (mIni.Success && double.TryParse(mIni.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var valIni))
         {
             if (!NumerosResolucao.Contains(valIni) && valIni is < 1960.0 or > 2039.0)
@@ -239,6 +282,30 @@ public static class BatchFileResolver
             }
         }
         return mapa;
+    }
+
+    private static int? ExtrairTemporadaDePrefixoTitulo(string nomeBase)
+    {
+        var semGrupo = ReleaseSanitizacao.RemoverGrupoInicial(nomeBase);
+        var prefixo = ReleaseSanitizacao.ExtrairPrefixoAntesEpisodioOuBatch(semGrupo, out _);
+        if (string.IsNullOrWhiteSpace(prefixo))
+        {
+            return null;
+        }
+
+        var temps = ReleaseSanitizacao.ExtrairTemporadasRelease(prefixo);
+        if (temps.Count == 1)
+        {
+            return temps[0];
+        }
+        if (temps.Count > 1)
+        {
+            return null;
+        }
+
+        var prefixoSemTags = ReleaseSanitizacao.RemoverTagsColchetesEParenteses(prefixo).Trim();
+        var (numObra, _) = ReleaseSanitizacao.ExtrairTemporadaDeTituloObra(prefixoSemTags);
+        return numObra;
     }
 
     private static TorrentFileEntry? EncontrarCandidatoExato(

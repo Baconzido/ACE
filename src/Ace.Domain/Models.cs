@@ -23,12 +23,33 @@ public sealed record MediaIdentity
         MediaId = mediaId;
         CanonicalTitle = canonicalTitle;
         MediaType = mediaType;
-        ExternalIds = new ReadOnlyDictionary<string, string>(
-            externalIds is null
-                ? new Dictionary<string, string>()
-                : new Dictionary<string, string>(externalIds));
-        Aliases = aliases is null ? [] : [.. aliases];
+        ExternalIds = StructuralEquality.CongelarDicionario(externalIds, StringComparer.Ordinal);
+        Aliases = StructuralEquality.CongelarLista(aliases);
     }
+
+    public bool Equals(MediaIdentity? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+        if (other is null)
+        {
+            return false;
+        }
+        return string.Equals(MediaId, other.MediaId, StringComparison.Ordinal)
+            && string.Equals(CanonicalTitle, other.CanonicalTitle, StringComparison.Ordinal)
+            && MediaType == other.MediaType
+            && StructuralEquality.DicionariosIguais(ExternalIds, other.ExternalIds)
+            && StructuralEquality.ListasIguais(Aliases, other.Aliases);
+    }
+
+    public override int GetHashCode() => HashCode.Combine(
+        MediaId,
+        CanonicalTitle,
+        MediaType,
+        StructuralEquality.HashDicionario(ExternalIds, StringComparer.Ordinal),
+        StructuralEquality.HashLista(Aliases));
 }
 
 internal sealed class SearchProfileWireDto
@@ -105,19 +126,65 @@ public sealed record SearchProfile
         int? faixaFim = null,
         bool? preferirBatch = null)
     {
-        PreferredGroups = preferredGroups is null ? ["SubsPlease", "Erai-raws"] : [.. preferredGroups];
+        PreferredGroups = preferredGroups is null
+            ? StructuralEquality.CongelarLista(["SubsPlease", "Erai-raws"])
+            : StructuralEquality.CongelarLista(preferredGroups);
         Resolution = string.IsNullOrWhiteSpace(resolution) ? "1080p" : resolution;
         Codec = string.IsNullOrWhiteSpace(codec) ? "Qualquer" : codec;
         TargetSubtitleLang = string.IsNullOrWhiteSpace(targetSubtitleLang) ? "pt-br" : targetSubtitleLang;
         RecapPolicy = recapPolicy;
         EnableWhisper = enableWhisper;
-        CustomAliases = customAliases is null ? [] : [.. customAliases];
+        CustomAliases = StructuralEquality.CongelarLista(customAliases);
         StartFromEpisode = Math.Max(1, startFromEpisode);
         ModoDownload = modoDownload;
         OnDemandJanela = Math.Max(1, onDemandJanela);
         FaixaInicio = Math.Max(1, faixaInicio);
-        FaixaFim = faixaFim;
+        FaixaFim = faixaFim.HasValue ? Math.Max(FaixaInicio, faixaFim.Value) : null;
         PreferirBatch = preferirBatch;
+    }
+
+    public bool Equals(SearchProfile? other)
+    {
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+        if (other is null)
+        {
+            return false;
+        }
+        return StructuralEquality.ListasIguais(PreferredGroups, other.PreferredGroups)
+            && string.Equals(Resolution, other.Resolution, StringComparison.Ordinal)
+            && string.Equals(Codec, other.Codec, StringComparison.Ordinal)
+            && string.Equals(TargetSubtitleLang, other.TargetSubtitleLang, StringComparison.Ordinal)
+            && RecapPolicy == other.RecapPolicy
+            && EnableWhisper == other.EnableWhisper
+            && StructuralEquality.ListasIguais(CustomAliases, other.CustomAliases)
+            && StartFromEpisode == other.StartFromEpisode
+            && ModoDownload == other.ModoDownload
+            && OnDemandJanela == other.OnDemandJanela
+            && FaixaInicio == other.FaixaInicio
+            && FaixaFim == other.FaixaFim
+            && PreferirBatch == other.PreferirBatch;
+    }
+
+    public override int GetHashCode()
+    {
+        var hc = new HashCode();
+        hc.Add(StructuralEquality.HashLista(PreferredGroups));
+        hc.Add(Resolution, StringComparer.Ordinal);
+        hc.Add(Codec, StringComparer.Ordinal);
+        hc.Add(TargetSubtitleLang, StringComparer.Ordinal);
+        hc.Add(RecapPolicy);
+        hc.Add(EnableWhisper);
+        hc.Add(StructuralEquality.HashLista(CustomAliases));
+        hc.Add(StartFromEpisode);
+        hc.Add(ModoDownload);
+        hc.Add(OnDemandJanela);
+        hc.Add(FaixaInicio);
+        hc.Add(FaixaFim);
+        hc.Add(PreferirBatch);
+        return hc.ToHashCode();
     }
 
     /// <summary>Resolve a preferência efetiva por batch aplicando default coerente por modo quando null.</summary>
@@ -219,7 +286,9 @@ public sealed record TrackedEpisode(
     string? LastWatchedAtUtc = null,
     string? ErrorMessage = null,
     string FonteLegenda = "PENDENTE",
-    bool EmSubstituicao = false)
+    bool EmSubstituicao = false,
+    string? SubstituicaoTorrentHash = null,
+    string? LastAttemptAtUtc = null)
 {
     public static string GerarId(int anilistId, double episodeNumber) =>
         Formatadores.GerarEpisodeId(anilistId, episodeNumber);
@@ -245,13 +314,26 @@ public sealed record TrackedEpisode(
             EmSubstituicao = emSubstituicao ?? EmSubstituicao,
         };
 
+    public TrackedEpisode ComSubstituicaoPt(bool ativa, string? hashSubstituicao = null) => this with
+    {
+        EmSubstituicao = ativa,
+        SubstituicaoTorrentHash = ativa ? hashSubstituicao : null,
+    };
+
+    public TrackedEpisode ComMetadadosDownload(string? torrentHash, string? rawFilePath) => this with
+    {
+        TorrentHash = torrentHash,
+        RawFilePath = rawFilePath,
+    };
+
     public TrackedEpisode ComReproducao(
         long positionMs,
         long durationMs,
         bool? isWatched = null,
         string? lastWatchedAtUtc = null)
     {
-        var watchedEfetivo = isWatched ?? Formatadores.AtingiuLimiarAssistido(positionMs, durationMs);
+        var watchedCalculado = isWatched ?? Formatadores.AtingiuLimiarAssistido(positionMs, durationMs);
+        var watchedEfetivo = IsWatched || watchedCalculado;
         return this with
         {
             Status = watchedEfetivo ? EpisodeStatus.Assistido : EpisodeStatus.EmAndamento,
@@ -304,7 +386,39 @@ public sealed record ResultadoMigracaoBiblioteca(
     string Message,
     IReadOnlyList<string>? Errors = null)
 {
-    public IReadOnlyList<string> ErrorsList => Errors ?? [];
+    public IReadOnlyList<string> ErrorsList { get; } = StructuralEquality.CongelarLista(Errors);
+
+    public bool Equals(ResultadoMigracaoBiblioteca? other)
+    {
+        if (ReferenceEquals(this, other)) { return true; }
+        if (other is null) { return false; }
+        return Success == other.Success
+            && HasEnoughSpace == other.HasEnoughSpace
+            && string.Equals(OldLibraryDir, other.OldLibraryDir, StringComparison.Ordinal)
+            && string.Equals(NewLibraryDir, other.NewLibraryDir, StringComparison.Ordinal)
+            && MovedFilesCount == other.MovedFilesCount
+            && RequiredBytes == other.RequiredBytes
+            && AvailableBytes == other.AvailableBytes
+            && string.Equals(TempDownloadsDir, other.TempDownloadsDir, StringComparison.Ordinal)
+            && string.Equals(Message, other.Message, StringComparison.Ordinal)
+            && StructuralEquality.ListasIguais(ErrorsList, other.ErrorsList);
+    }
+
+    public override int GetHashCode()
+    {
+        var hc = new HashCode();
+        hc.Add(Success);
+        hc.Add(HasEnoughSpace);
+        hc.Add(OldLibraryDir);
+        hc.Add(NewLibraryDir);
+        hc.Add(MovedFilesCount);
+        hc.Add(RequiredBytes);
+        hc.Add(AvailableBytes);
+        hc.Add(TempDownloadsDir);
+        hc.Add(Message);
+        hc.Add(StructuralEquality.HashLista(ErrorsList));
+        return hc.ToHashCode();
+    }
 }
 
 /// <summary>Snapshot deduplicado do uso de disco entre Biblioteca e downloads temporários.</summary>
@@ -339,5 +453,37 @@ public sealed record ResultadoLimpezaSobrasDisco(
     int ArquivosBibliotecaRemovidos = 0,
     long BytesBibliotecaLiberados = 0)
 {
-    public IReadOnlyList<string> ErrosList => Erros ?? [];
+    public IReadOnlyList<string> ErrosList { get; } = StructuralEquality.CongelarLista(Erros);
+
+    public bool Equals(ResultadoLimpezaSobrasDisco? other)
+    {
+        if (ReferenceEquals(this, other)) { return true; }
+        if (other is null) { return false; }
+        return ArquivosRemovidos == other.ArquivosRemovidos
+            && TorrentsRemovidos == other.TorrentsRemovidos
+            && BytesLiberados == other.BytesLiberados
+            && PastasVaziasRemovidas == other.PastasVaziasRemovidas
+            && StructuralEquality.ListasIguais(ErrosList, other.ErrosList)
+            && EpisodiosAtualizados == other.EpisodiosAtualizados
+            && Bloqueados == other.Bloqueados
+            && string.Equals(Mensagem, other.Mensagem, StringComparison.Ordinal)
+            && ArquivosBibliotecaRemovidos == other.ArquivosBibliotecaRemovidos
+            && BytesBibliotecaLiberados == other.BytesBibliotecaLiberados;
+    }
+
+    public override int GetHashCode()
+    {
+        var hc = new HashCode();
+        hc.Add(ArquivosRemovidos);
+        hc.Add(TorrentsRemovidos);
+        hc.Add(BytesLiberados);
+        hc.Add(PastasVaziasRemovidas);
+        hc.Add(StructuralEquality.HashLista(ErrosList));
+        hc.Add(EpisodiosAtualizados);
+        hc.Add(Bloqueados);
+        hc.Add(Mensagem);
+        hc.Add(ArquivosBibliotecaRemovidos);
+        hc.Add(BytesBibliotecaLiberados);
+        return hc.ToHashCode();
+    }
 }

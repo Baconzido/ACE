@@ -52,4 +52,63 @@ public sealed class BatchFileResolverTests
         var mapaBaixar = BatchFileResolver.MapearEpisodiosDoBatch(arquivos, recapPolicy: RecapPolicy.BaixarSeparado);
         Assert.Equal([4.0, 4.5, 5.0], mapaBaixar.Keys.Order().ToArray());
     }
+
+    [Theory]
+    [InlineData("Shomin Sample - 01 [1080p].mkv", 1.0, 1)]
+    [InlineData("Dungeon Meshi - 01 - Delicious Menu.mkv", 1.0, 1)]
+    [InlineData("Sonic X - 01 [1080p].mkv", 1.0, 1)]
+    [InlineData("Anime - 04 - Act II [1080p].mkv", 4.0, 1)]
+    [InlineData("[SubsPlease] Kaiju No. 8 - 09 (1080p) [ABCD1234].mkv", 9.0, 1)]
+    [InlineData("[SubsPlease] Steins;Gate 0 - 01 (1080p).mkv", 1.0, 1)]
+    public void ResolverArquivoEpisodio_NaoDescartaSampleMenuNoTituloNemRomanoNoSubtituloOuSonicX(
+        string caminho,
+        double epEsperado,
+        int seasonNumber)
+    {
+        var arquivos = new List<TorrentFileEntry>
+        {
+            new(0, caminho, $@"D:\Dl\{caminho}", 500_000_000),
+            new(1, "Extras/Sample.mkv", @"D:\Dl\Extras\Sample.mkv", 50_000_000),
+            new(2, "Anime - NCOP.mkv", @"D:\Dl\Anime - NCOP.mkv", 80_000_000),
+        };
+
+        Assert.False(BatchFileResolver.EhArquivoExtra(caminho));
+        var resolvido = BatchFileResolver.ResolverArquivoEpisodio(arquivos, epEsperado, seasonNumber: seasonNumber);
+        Assert.NotNull(resolvido);
+        Assert.Equal(0, resolvido!.Index);
+    }
+
+    [Fact]
+    public void ResolverArquivoEpisodio_ComRecapPolicyBaixarSeparado_ResolveEpisodioMeioEmBatch()
+    {
+        var arquivos = new List<TorrentFileEntry>
+        {
+            new(0, "Anime - 06.mkv", @"D:\Dl\Anime - 06.mkv", 420_000_000),
+            new(1, "Anime - 06.5.mkv", @"D:\Dl\Anime - 06.5.mkv", 310_000_000),
+            new(2, "Anime - 07.mkv", @"D:\Dl\Anime - 07.mkv", 430_000_000),
+        };
+
+        Assert.Null(BatchFileResolver.ResolverArquivoEpisodio(arquivos, 6.5, recapPolicy: RecapPolicy.Ignorar));
+
+        var recap = BatchFileResolver.ResolverArquivoEpisodio(arquivos, 6.5, recapPolicy: RecapPolicy.BaixarSeparado);
+        Assert.NotNull(recap);
+        Assert.Equal(1, recap!.Index);
+    }
+
+    [Theory]
+    [InlineData("Extras/Sample.mkv", true)]
+    [InlineData("Sample/Anime - 01.mkv", true)]
+    [InlineData("Menus/BDMenu01.mkv", true)]
+    [InlineData("[Group] Anime - Sample.mkv", true)]
+    [InlineData("Anime_sample.mkv", true)]
+    [InlineData("[Group] Anime - Menu.mkv", true)]
+    [InlineData("[Group] Anime - 01 [Sample].mkv", true)]
+    [InlineData("[Group] Anime (Menu) [1080p].mkv", true)]
+    [InlineData("Anime - NCOP.mkv", true)]
+    [InlineData("Shomin Sample - 01 [1080p].mkv", false)]
+    [InlineData("Dungeon Meshi - 01 - Delicious Menu.mkv", false)]
+    public void EhArquivoExtra_RestringeSampleEMenuAContextoDeExtra(string caminho, bool esperadoExtra)
+    {
+        Assert.Equal(esperadoExtra, BatchFileResolver.EhArquivoExtra(caminho));
+    }
 }

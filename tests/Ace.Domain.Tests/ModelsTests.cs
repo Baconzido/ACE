@@ -64,4 +64,62 @@ public sealed class ModelsTests
         Assert.Equal(EpisodeStatus.Assistido, assistido.Status);
         Assert.True(assistido.IsWatched);
     }
+
+    [Fact]
+    public void TorrentStatus_NormalizaAmountLeftNegativoSemQuebrarInvarianteDeConclusao()
+    {
+        var semMetadados = new TorrentStatus("ABCD", "Magnet", "metaDL", progress: 1.0, amountLeft: -1);
+
+        Assert.Equal("abcd", semMetadados.Hash);
+        Assert.NotEqual(0L, semMetadados.AmountLeft);
+        Assert.True(semMetadados.Progress < 1.0);
+        Assert.False(semMetadados.Progress >= 1.0 && semMetadados.AmountLeft == 0);
+
+        var concluidoReal = new TorrentStatus("ABCD", "Real", "uploading", progress: 1.0, amountLeft: 0);
+        Assert.Equal(1.0, concluidoReal.Progress);
+        Assert.Equal(0L, concluidoReal.AmountLeft);
+    }
+
+    [Fact]
+    public void SearchProfile_MesmosValores_DevemTerIgualdadeEstruturalEHashCodeIdenticos()
+    {
+        var padraoA = new SearchProfile();
+        var padraoB = new SearchProfile();
+
+        Assert.True(padraoA == padraoB);
+        Assert.Equal(padraoA, padraoB);
+        Assert.Equal(padraoA.GetHashCode(), padraoB.GetHashCode());
+
+        var customA = new SearchProfile(preferredGroups: ["SubsPlease"], customAliases: ["Frieren"]);
+        var customB = new SearchProfile(preferredGroups: ["SubsPlease"], customAliases: ["Frieren"]);
+        Assert.True(customA == customB);
+        Assert.Equal(customA.GetHashCode(), customB.GetHashCode());
+
+        var diferente = new SearchProfile(preferredGroups: ["Erai-raws"], customAliases: ["Frieren"]);
+        Assert.NotEqual(customA, diferente);
+    }
+
+    [Fact]
+    public void SearchProfile_NormalizaFaixaFimMenorQueFaixaInicio()
+    {
+        var profile = new SearchProfile(modoDownload: ModoDownload.Faixa, faixaInicio: 5, faixaFim: 2);
+        Assert.Equal(5, profile.FaixaInicio);
+        Assert.Equal(5, profile.FaixaFim);
+    }
+
+    [Fact]
+    public void TrackedEpisode_ComReproducaoParcialAposAssistido_NaoRebaixaIsWatched()
+    {
+        var assistido = new TrackedEpisode(
+            "101:ep01", 101, 1.0, "2025-01-01T00:00:00Z",
+            Status: EpisodeStatus.Assistido,
+            IsWatched: true,
+            PlaybackPositionMs: 1_000_000,
+            DurationMs: 1_000_000);
+
+        var aposReabrir = assistido.ComReproducao(12_000, 1_000_000);
+        Assert.True(aposReabrir.IsWatched);
+        Assert.Equal(EpisodeStatus.Assistido, aposReabrir.Status);
+        Assert.Equal(12_000, aposReabrir.PlaybackPositionMs);
+    }
 }

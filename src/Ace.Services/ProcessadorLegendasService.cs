@@ -10,33 +10,43 @@ public sealed class ProcessadorLegendasService
     private readonly IFileSystemPort _fs;
     private IPostProcessorPort _postProcessor;
     private string _libraryDir;
-    private readonly int _maxRetries;
+    private readonly int _maxTraducaoRetries;
 
     public ProcessadorLegendasService(
         IRepositoryPort repo,
         IPostProcessorPort postProcessor,
         IFileSystemPort fileSystem,
         string libraryDir,
-        int maxRetries = 10)
+        int maxTraducaoRetries = PoliticaBackoffBusca.MaximoTentativasTraducao)
     {
         _repo = repo;
         _postProcessor = postProcessor;
         _fs = fileSystem;
         _libraryDir = libraryDir;
-        _maxRetries = Math.Max(1, maxRetries);
+        _maxTraducaoRetries = Math.Max(1, maxTraducaoRetries);
     }
 
     public void DefinirLibraryDir(string novoDir) => _libraryDir = novoDir;
 
     public void DefinirPostProcessor(IPostProcessorPort postProcessor) => _postProcessor = postProcessor;
 
-    public async Task<TrackedEpisode> ExecutarAsync(
+    public Task<TrackedEpisode> ExecutarAsync(
         TrackedEpisode ep,
         string rawPath,
         bool skipIfTargetExists = true,
         bool preservarRawExistente = false,
+        CancellationToken ct = default) =>
+        ExecutarAsync(ep, rawPath, skipIfTargetExists, preservarRawExistente, agoraUtc: null, ct);
+
+    public async Task<TrackedEpisode> ExecutarAsync(
+        TrackedEpisode ep,
+        string rawPath,
+        bool skipIfTargetExists,
+        bool preservarRawExistente,
+        DateTimeOffset? agoraUtc,
         CancellationToken ct = default)
     {
+        var refUtc = (agoraUtc ?? DateTimeOffset.UtcNow).ToUniversalTime();
         var obra = _repo.ObterObra(ep.AnilistId);
         var canonical = obra?.CanonicalTitle ?? $"Anime {ep.AnilistId}";
         var profile = obra?.Profile ?? new SearchProfile();
@@ -65,13 +75,13 @@ public sealed class ProcessadorLegendasService
                     || !_fs.ArquivoExiste(destinoCopia)
                     || _fs.ObterTamanhoArquivo(destinoCopia) <= 0)
                 {
-                    return MarcarErroFatal(ep, $"Falha ao vincular/copiar arquivo para a biblioteca: {destinoCopia}");
+                    return MarcarErroFatal(ep, $"Falha ao vincular/copiar arquivo para a biblioteca: {destinoCopia}", refUtc);
                 }
                 return SalvarPronto(ep, rawParaBanco, destinoCopia, "ORIGINAL_PT");
             }
             catch (Exception exc)
             {
-                return MarcarErroFatal(ep, $"Falha ao copiar arquivo para a biblioteca: {exc.Message}");
+                return MarcarErroFatal(ep, $"Falha ao copiar arquivo para a biblioteca: {exc.Message}", refUtc);
             }
         }
 
@@ -85,23 +95,23 @@ public sealed class ProcessadorLegendasService
                 || !_fs.ArquivoExiste(finalPath)
                 || _fs.ObterTamanhoArquivo(finalPath) <= 0)
             {
-                return RegistrarTentativaOuErro(
+                return RegistrarFalhaTraducao(
                     ep,
-                    EpisodeStatus.TraduzindoLegenda,
-                    $"Arquivo final não encontrado na biblioteca: {finalPath}");
+                    $"Arquivo final não encontrado na biblioteca: {finalPath}",
+                    refUtc);
             }
             return SalvarPronto(ep, rawParaBanco, finalPath, "TDL");
         }
 
         if (res.ShouldRetry)
         {
-            return RegistrarTentativaOuErro(
+            return RegistrarFalhaTraducao(
                 ep,
-                EpisodeStatus.TraduzindoLegenda,
-                res.ErrorMessage ?? "Falha temporária na tradução.");
+                res.ErrorMessage ?? "Falha temporária na tradução.",
+                refUtc);
         }
 
-        return MarcarErroFatal(ep, res.ErrorMessage ?? "Falha no pós-processamento da legenda.");
+        return MarcarErroFatal(ep, res.ErrorMessage ?? "Falha no pós-processamento da legenda.", refUtc);
     }
 
     public TrackedEpisode SalvarPronto(
@@ -121,37 +131,72 @@ public sealed class ProcessadorLegendasService
             ProcessedFilePath = processedPath,
             FonteLegenda = fonte,
             EmSubstituicao = false,
+            RetryCount = 0,
+            LastAttemptAtUtc = null,
             ErrorMessage = null,
         };
-        _repo.SalvarEpisodio(final);
-        return final;
+        return PersistenciaEpisodioHelper.SalvarPosIoPreservandoEstado(_repo, final) ?? final;
+    }
+
+    /// <summary>Registra falha de busca no indexador respeitando a janela de sobrevivência de 48 horas.</summary>
+    public TrackedEpisode RegistrarFalhaBusca(
+        TrackedEpisode ep,
+        string mensagem,
+        DateTimeOffset agoraUtc)
+    {
+        var refUtc = agoraUtc.ToUniversalTime();
+        var novoRetry = ep.RetryCount + 1;
+        var esgotou = PoliticaBackoffBusca.DeveMarcarErroAposFalhaBusca(ep, novoRetry, refUtc);
+        var atualizado = ep with
+        {
+            Status = esgotou ? EpisodeStatus.AtrasadoOuErro : EpisodeStatus.NaJanelaDeBusca,
+            RetryCount = novoRetry,
+            LastAttemptAtUtc = Formatadores.FormatarIsoUtc(refUtc),
+            ErrorMessage = mensagem,
+        };
+        return PersistenciaEpisodioHelper.SalvarPosIoPreservandoEstado(_repo, atualizado) ?? atualizado;
+    }
+
+    /// <summary>Registra falha recuperável do pós-processador de legendas com limite próprio de tentativas.</summary>
+    public TrackedEpisode RegistrarFalhaTraducao(
+        TrackedEpisode ep,
+        string mensagem,
+        DateTimeOffset agoraUtc)
+    {
+        var refUtc = agoraUtc.ToUniversalTime();
+        var novoRetry = ep.RetryCount + 1;
+        var esgotou = PoliticaBackoffBusca.DeveMarcarErroAposFalhaTraducao(novoRetry, _maxTraducaoRetries);
+        var atualizado = ep with
+        {
+            Status = esgotou ? EpisodeStatus.AtrasadoOuErro : EpisodeStatus.TraduzindoLegenda,
+            RetryCount = novoRetry,
+            LastAttemptAtUtc = Formatadores.FormatarIsoUtc(refUtc),
+            ErrorMessage = mensagem,
+        };
+        return PersistenciaEpisodioHelper.SalvarPosIoPreservandoEstado(_repo, atualizado) ?? atualizado;
     }
 
     public TrackedEpisode RegistrarTentativaOuErro(
         TrackedEpisode ep,
         EpisodeStatus statusContinuacao,
-        string mensagem)
+        string mensagem,
+        DateTimeOffset? agoraUtc = null)
     {
-        var novoRetry = ep.RetryCount + 1;
-        var novoStatus = novoRetry >= _maxRetries ? EpisodeStatus.AtrasadoOuErro : statusContinuacao;
-        var atualizado = ep with
-        {
-            Status = novoStatus,
-            RetryCount = novoRetry,
-            ErrorMessage = mensagem,
-        };
-        _repo.SalvarEpisodio(atualizado);
-        return atualizado;
+        var refUtc = (agoraUtc ?? DateTimeOffset.UtcNow).ToUniversalTime();
+        return statusContinuacao == EpisodeStatus.NaJanelaDeBusca
+            ? RegistrarFalhaBusca(ep, mensagem, refUtc)
+            : RegistrarFalhaTraducao(ep, mensagem, refUtc);
     }
 
-    public TrackedEpisode MarcarErroFatal(TrackedEpisode ep, string mensagem)
+    public TrackedEpisode MarcarErroFatal(TrackedEpisode ep, string mensagem, DateTimeOffset? agoraUtc = null)
     {
+        var refUtc = (agoraUtc ?? DateTimeOffset.UtcNow).ToUniversalTime();
         var atualizado = ep with
         {
             Status = EpisodeStatus.AtrasadoOuErro,
+            LastAttemptAtUtc = Formatadores.FormatarIsoUtc(refUtc),
             ErrorMessage = mensagem,
         };
-        _repo.SalvarEpisodio(atualizado);
-        return atualizado;
+        return PersistenciaEpisodioHelper.SalvarPosIoPreservandoEstado(_repo, atualizado) ?? atualizado;
     }
 }

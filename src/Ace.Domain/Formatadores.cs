@@ -85,16 +85,24 @@ public static class Formatadores
         return null;
     }
 
+    /// <summary>Formata um instante em UTC no padrão ISO-8601 roundtrip.</summary>
+    public static string FormatarIsoUtc(DateTimeOffset utc) =>
+        utc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
+
     /// <summary>Indica se o horário oficial do episódio acrescido da carência pós-exibição já passou.</summary>
     public static bool EpisodioLiberadoParaBusca(
         string? airingAtUtc,
         DateTimeOffset? agoraUtc = null,
         int carenciaMinutos = CarenciaPosExibicaoMinutos)
     {
+        if (string.IsNullOrWhiteSpace(airingAtUtc))
+        {
+            return true;
+        }
         var dtEp = ParseIsoUtc(airingAtUtc);
         if (dtEp is null)
         {
-            return true;
+            return false;
         }
         var referencia = (agoraUtc ?? DateTimeOffset.UtcNow).ToUniversalTime();
         var liberacao = dtEp.Value.AddMinutes(Math.Max(0, carenciaMinutos));
