@@ -8,6 +8,42 @@ namespace Ace.Adapters.System;
 /// <summary>Implementação Windows/NTFS de IFileSystemPort com hardlinks atômicos e inspeção de inode.</summary>
 public sealed class WindowsNtfsFileSystemAdapter : IFileSystemPort
 {
+    public const int TamanhoEsperadoByHandleFileInfo = 52;
+    public const int OffsetEsperadoVolumeSerialNumber = 28;
+    public const int LimiarCaminhoLongoWin32 = 240;
+
+    public static (int SizeBytes, int VolumeSerialOffset) ObterLayoutByHandleFileInformation() =>
+    (
+        Marshal.SizeOf<ByHandleFileInformation>(),
+        Marshal.OffsetOf<ByHandleFileInformation>(nameof(ByHandleFileInformation.VolumeSerialNumber)).ToInt32()
+    );
+
+    public static string AplicarPrefixoCaminhoLongoWin32(string caminhoAbsoluto)
+    {
+        if (caminhoAbsoluto.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            return caminhoAbsoluto;
+        }
+        if (caminhoAbsoluto.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            return $@"\\?\UNC\{caminhoAbsoluto[2..]}";
+        }
+        return $@"\\?\{caminhoAbsoluto}";
+    }
+
+    public static (string CaminhoLink, string CaminhoExistente) PrepararCaminhosHardlinkWin32(
+        string caminhoLink,
+        string caminhoExistente)
+    {
+        var linkFull = Path.GetFullPath(caminhoLink);
+        var existenteFull = Path.GetFullPath(caminhoExistente);
+        if (linkFull.Length >= LimiarCaminhoLongoWin32 || existenteFull.Length >= LimiarCaminhoLongoWin32)
+        {
+            return (AplicarPrefixoCaminhoLongoWin32(linkFull), AplicarPrefixoCaminhoLongoWin32(existenteFull));
+        }
+        return (linkFull, existenteFull);
+    }
+
     public bool ArquivoExiste(string caminho) =>
         !string.IsNullOrWhiteSpace(caminho) && File.Exists(caminho);
 
@@ -211,20 +247,25 @@ public sealed class WindowsNtfsFileSystemAdapter : IFileSystemPort
             return false;
         }
 
+        var origFull = Path.GetFullPath(origAbs);
+        var destFull = Path.GetFullPath(destAbs);
         string? tmpLink = null;
         try
         {
-            if (!File.Exists(destAbs))
+            if (!File.Exists(destFull))
             {
-                return CreateHardLinkW(destAbs, origAbs, IntPtr.Zero);
+                var (destWin32, origWin32) = PrepararCaminhosHardlinkWin32(destFull, origFull);
+                return CreateHardLinkW(destWin32, origWin32, IntPtr.Zero);
             }
 
-            tmpLink = $"{destAbs}.{Environment.ProcessId}.{Guid.NewGuid():N}.ace_hl.tmp";
-            if (!CreateHardLinkW(tmpLink, origAbs, IntPtr.Zero))
+            var pastaDest = Path.GetDirectoryName(destFull) ?? ".";
+            tmpLink = Path.Combine(pastaDest, $".ace_{Environment.ProcessId}_{Guid.NewGuid():N}.hl.tmp");
+            var (tmpWin32, origTmpWin32) = PrepararCaminhosHardlinkWin32(tmpLink, origFull);
+            if (!CreateHardLinkW(tmpWin32, origTmpWin32, IntPtr.Zero))
             {
                 return false;
             }
-            File.Move(tmpLink, destAbs, overwrite: true);
+            File.Move(tmpLink, destFull, overwrite: true);
             return true;
         }
         catch
@@ -258,12 +299,19 @@ public sealed class WindowsNtfsFileSystemAdapter : IFileSystemPort
         out ByHandleFileInformation lpFileInformation);
 
     [StructLayout(LayoutKind.Sequential)]
+    private readonly struct Win32FileTime
+    {
+        public readonly uint LowDateTime;
+        public readonly uint HighDateTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct ByHandleFileInformation
     {
         public uint FileAttributes;
-        public long CreationTime;
-        public long LastAccessTime;
-        public long LastWriteTime;
+        public Win32FileTime CreationTime;
+        public Win32FileTime LastAccessTime;
+        public Win32FileTime LastWriteTime;
         public uint VolumeSerialNumber;
         public uint FileSizeHigh;
         public uint FileSizeLow;

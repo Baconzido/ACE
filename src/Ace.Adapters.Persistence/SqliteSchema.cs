@@ -6,7 +6,8 @@ namespace Ace.Adapters.Persistence;
 /// <summary>Definições de DDL, versão de esquema e mapeadores SQLite do ACE.</summary>
 public static class SqliteSchema
 {
-    public const int SchemaVersion = 1;
+    public const int VersaoEsquemaAtual = 2;
+    public const int SchemaVersion = VersaoEsquemaAtual;
 
     public const string SchemaSql = """
         CREATE TABLE IF NOT EXISTS tracked_media (
@@ -48,6 +49,8 @@ public static class SqliteSchema
             error_message TEXT,
             fonte_legenda TEXT DEFAULT 'PENDENTE',
             em_substituicao INTEGER DEFAULT 0,
+            substituicao_torrent_hash TEXT,
+            last_attempt_at_utc TEXT,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (anilist_id) REFERENCES tracked_media(anilist_id) ON DELETE CASCADE
         );
@@ -84,7 +87,9 @@ public static class SqliteSchema
         LastWatchedAtUtc: GetNullableString(reader, "last_watched_at_utc"),
         ErrorMessage: GetNullableString(reader, "error_message"),
         FonteLegenda: GetNullableString(reader, "fonte_legenda") ?? "PENDENTE",
-        EmSubstituicao: GetNullableLong(reader, "em_substituicao").GetValueOrDefault() != 0);
+        EmSubstituicao: GetNullableLong(reader, "em_substituicao").GetValueOrDefault() != 0,
+        SubstituicaoTorrentHash: GetNullableString(reader, "substituicao_torrent_hash"),
+        LastAttemptAtUtc: GetNullableString(reader, "last_attempt_at_utc"));
 
     private static string? GetNullableString(SqliteDataReader reader, string col)
     {
