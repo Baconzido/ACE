@@ -73,9 +73,10 @@ public sealed class GerenciadorPlayerService
             }
 
             ActivePlayerEpisodeId = episodeId;
-            if (ep.Status == EpisodeStatus.ProntoParaAssistir)
+            // O ciclo pode ter regravado o episódio enquanto o player abria.
+            if (_repo.ObterEpisodio(episodeId) is { Status: EpisodeStatus.ProntoParaAssistir } vigente)
             {
-                _repo.SalvarEpisodio(ep.ComStatus(EpisodeStatus.EmAndamento));
+                _repo.SalvarEpisodio(vigente.ComStatus(EpisodeStatus.EmAndamento));
             }
 
             var novos = await GerenciadorOnDemandService.VerificarEAvancarJanelaAsync(

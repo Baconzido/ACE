@@ -137,6 +137,72 @@ public sealed class QBittorrentManagedTests : IDisposable
         }
     }
 
+    [Fact]
+    public void GarantirPerfilECredenciais_ComPortaOcupadaQueNaoResponde_PreservaPortaEIni()
+    {
+        // Aceita a conexão e nunca responde, como um qBittorrent ocupado além do tempo limite da sonda.
+        using var listener = AbrirListenerNaFaixaPadraoOuEfemera(out var porta);
+        var (profileDir, iniPath) = CriarPerfilComIni("perfil_lento", porta);
+        var iniAntes = File.ReadAllText(iniPath);
+
+        var prep = new QBittorrentProcessManager(new DetectorFerramentas(_tempDir, envGetter: _ => null))
+            .GarantirPerfilECredenciais(profileDir, $"http://127.0.0.1:{porta}", "ace", SenhaPerfil);
+
+        Assert.Equal(porta, prep.Porta);
+        Assert.False(prep.AlterouCredenciais);
+        Assert.Equal(iniAntes, File.ReadAllText(iniPath));
+    }
+
+    [Theory]
+    [InlineData("200 OK", "Fails.")]
+    [InlineData("404 Not Found", "nada aqui")]
+    public async Task GarantirPerfilECredenciais_ComOutroServicoRespondendoNaPorta_TrocaDePorta(string status, string corpo)
+    {
+        using var listener = new global::System.Net.Sockets.TcpListener(global::System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var porta = ((global::System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        var servidor = ResponderUmaVezAsync(listener, status, corpo);
+        var (profileDir, _) = CriarPerfilComIni("perfil_alheio", porta);
+
+        var prep = new QBittorrentProcessManager(
+                new DetectorFerramentas(_tempDir, envGetter: _ => null),
+                verificadorPorta: p => p != porta)
+            .GarantirPerfilECredenciais(profileDir, $"http://127.0.0.1:{porta}", "ace", SenhaPerfil);
+        await servidor;
+
+        Assert.Equal(QBittorrentProcessManager.PortaWebUiPadrao, prep.Porta);
+        Assert.True(prep.AlterouCredenciais);
+    }
+
+    private const string SenhaPerfil = "senha_segura_perfil_gerenciado";
+
+    private (string ProfileDir, string IniPath) CriarPerfilComIni(string nome, int porta)
+    {
+        var profileDir = Path.Combine(_tempDir, nome);
+        var ini = QBittorrentIniManager.GarantirConfiguracaoIni(
+            profileDir, porta, "ace", QBittorrentPbkdf2.GerarHashPbkdf2(SenhaPerfil));
+        return (profileDir, ini);
+    }
+
+    private static async Task ResponderUmaVezAsync(
+        global::System.Net.Sockets.TcpListener listener,
+        string status,
+        string corpo)
+    {
+        using var client = await listener.AcceptTcpClientAsync();
+        await using var stream = client.GetStream();
+        var buffer = new byte[8192];
+        var texto = string.Empty;
+        while (!texto.Contains("password=", StringComparison.Ordinal))
+        {
+            var lidos = await stream.ReadAsync(buffer);
+            if (lidos == 0) { return; }
+            texto += global::System.Text.Encoding.UTF8.GetString(buffer, 0, lidos);
+        }
+        await stream.WriteAsync(global::System.Text.Encoding.UTF8.GetBytes(
+            $"HTTP/1.1 {status}\r\nContent-Length: {corpo.Length}\r\nConnection: close\r\n\r\n{corpo}"));
+    }
+
     private static global::System.Net.Sockets.TcpListener AbrirListenerNaFaixaPadraoOuEfemera(out int porta)
     {
         for (var p = QBittorrentProcessManager.PortaWebUiPadrao; p <= QBittorrentProcessManager.PortaWebUiMax; p++)

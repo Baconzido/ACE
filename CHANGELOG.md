@@ -6,15 +6,32 @@ Todas as mudanças relevantes deste projeto são documentadas neste arquivo, seg
 
 ## [Não lançado]
 
+### Corrigido
+- **Auto-atualizador:** a troca de versão não apaga mais pastas e arquivos do usuário na pasta do ACE, e o rollback desfaz somente o que a própria atualização trocou, sem perder itens que ainda não estavam no backup. Pacote sem `ACE.exe` é recusado antes de qualquer alteração.
+- **qBittorrent gerenciado:** uma sonda que expira sem resposta não troca mais a porta nem reescreve o INI do perfil.
+- **Substituição PT-BR e player:** confirmar, cancelar ou reproduzir não regrava mais uma cópia antiga do episódio; confirmar e cancelar aguardam o ciclo em andamento.
+- **Log em disco:** máscara de segredos passa a cobrir chaves com prefixo (`QBITTORRENT_PASSWORD`, `ANIMESCHEDULE_API_KEY`), JSON, valores entre aspas e cabeçalhos `Authorization`.
+
+---
+
+## [2.0.1] - 2026-12-28
+
+### Adicionado
+- **Resiliência de Domínio, Persistência, Concorrência e Interface (`Etapas 1–6`):**
+  - Esquema SQLite `PRAGMA user_version = 2` (`substituicao_torrent_hash` e `last_attempt_at_utc`), `ForeignKeys = true`, sincronização via `lock (_writeLock)` e query em lote `ListarAliasesAgrupados()` eliminando consultas N+1.
+  - Política de backoff progressivo unificada (`PoliticaBackoffBusca`: `5m` / `15m` / `60m` até `48h`), `StructuralEquality` com coleções imutáveis congeladas, `IsWatched` monotônico em `TrackedEpisode.ComReproducao` e `EpisodioLiberadoParaBusca` *fail-closed* para timestamps ISO malformados.
+  - Isolamento de sessão HTTP e parsing Magnet Hex/Base32 em `QBittorrentSessionClient` e `MagnetHashParser`, suporte assíncrono em `IManagedQBittorrentPort`, `UiAsyncGuard` contra `async void` desprotegidos e trava de instância única via `Mutex` (`Local\ACE_MediaPVR_SingleInstance_Mutex`).
+  - `TimeProvider` injetável em `GradeSemanalViewModel` e `PresentationMappers`, ISP em `ArmazenamentoViewModel` / `ConfiguracoesViewModel`, diff leve em `GradeSemanalView` e atualização *in-place* em `WatchlistView` / `BlocoAnimeWatchlistView` / `CardEpisodioView`.
+  - Fitness test `DocumentacaoVersionada_NaoDeveConterLinksRelativosQuebradosNemFileUris` e `CalculadoraArmazenamentoInode` compartilhada entre os serviços de disco.
+
 ### Alterado
-- **Refino Estrutural de Domínio, Portas, Serviços SRP, CI e Higiene Documental (`P2`):**
-  - Igualdade estrutural (`Equals` / `GetHashCode`) e coleções imutáveis congeladas em `MediaIdentity`, `SearchProfile`, `SeasonCatalogEntry`, `CalendarioObraAniList`, `ConfiguracaoSistema` e records de resultado; `IsWatched` monotônico em `TrackedEpisode.ComReproducao`; normalização `FaixaFim >= FaixaInicio` em `SearchProfile`; `EpisodioLiberadoParaBusca` *fail-closed* para timestamps ISO malformados.
-  - Extração de `IUiPreferencesPort`, suporte assíncrono em `IManagedQBittorrentPort`, propagação de `RecapPolicy` em `IDownloaderPort.ObterArquivoEpisodioAsync` e `ListarAliasesAgrupados()` em `IRepositoryPort` (com `ForeignKeys = true` no `SqliteConnectionStringBuilder`).
-  - Extração de `CalculadoraArmazenamentoInode` e fatiamento em arquivos parciais coesos de `PipelineEpisodiosService`, `LimpezaOrfaosService`, `CatalogoWatchlistService` e `ReconciliadorBatchLocalService`.
-  - Injeção de `TimeProvider` em `GradeSemanalViewModel` e `PresentationMappers`, ISP estrito em `ArmazenamentoViewModel` e `ConfiguracoesViewModel`, diff leve em `GradeSemanalView` e atualização in-place em `WatchlistView` / `BlocoAnimeWatchlistView` / `CardEpisodioView`.
-  - Pinagem por commit SHA das actions de CI/CD em `.github/workflows/tests.yml` e `.github/workflows/release-dotnet.yml` e validação de versão do `ISCC.exe`.
-  - Atualização de `AGENTS.md`, `docs/arquitetura/CONTEXTO.md` e `docs/especificacoes/contrato_cli_tradutorlegendas26.md` para refletir fielmente o esquema SQLite v2, `PoliticaBackoffBusca`, `QBittorrentSessionClient`, `UiAsyncGuard`, `Mutex` de instância única e `TdlCliSidecarAdapter`.
-  - Consolidação e arquivamento local dos planos concluídos (`v1.5.0`–`v1.9.0` e `implementation_plan_paridade_ace.md`, que referenciavam módulos Python removidos) em `docs/rascunhos/_arquivados_planos_legados/` (ignorado pelo Git).
+- **Decomposição SRP, CI/CD e Higiene Documental:**
+  - Fatiamento em arquivos parciais coesos de `PipelineEpisodiosService`, `LimpezaOrfaosService`, `CatalogoWatchlistService` e `ReconciliadorBatchLocalService`.
+  - Pinagem por commit SHA das actions de CI/CD em `.github/workflows/tests.yml` e `.github/workflows/release-dotnet.yml` com validação de versão `6.x` do Inno Setup.
+  - Atualização de `AGENTS.md`, `docs/arquitetura/CONTEXTO.md` e `docs/especificacoes/contrato_cli_tradutorlegendas26.md` e arquivamento local dos planos legados em `docs/rascunhos/_arquivados_planos_legados/`.
+
+### Corrigido
+- Ajuste de `RegexTimeoutMs` (`1000 ms`) em `ReleaseSanitizacao`, `ReleaseParser` e `BatchFileResolver` e leitura HTTP completa em `QBittorrentManagedTests` para evitar falsos timeouts em runners paralelos de CI.
 
 ---
 
