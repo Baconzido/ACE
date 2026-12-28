@@ -35,6 +35,8 @@ public static class OnedirUpdateHelper
         PastaBackup,
     };
 
+    private static readonly string[] SufixosBinariosApp = [".dll", ".pdb", ".deps.json", ".runtimeconfig.json"];
+
     private const string ScriptSubstituicaoEstaticoPs1 = """
 param(
     [Parameter(Mandatory=$true)][string]$AppDir,
@@ -78,32 +80,59 @@ if (-not [string]::IsNullOrWhiteSpace($ProtectedListFile) -and (Test-Path -Liter
 function Test-ItemProtegido([string]$nome) {
   return $protegidos.Contains($nome) -or $nome.EndsWith('_temp_downloads', [System.StringComparison]::OrdinalIgnoreCase) -or ($nome -match '^unins\d*\.(exe|dat|msg)$')
 }
+if (-not (Test-Path -LiteralPath (Join-Path $srcDir 'ACE.exe'))) {
+  Write-Error 'Pacote de atualizacao sem ACE.exe.' -ErrorAction Continue
+  exit 1
+}
+$itensPacote = @(Get-ChildItem -LiteralPath $srcDir -Force | Where-Object { -not (Test-ItemProtegido $_.Name) })
+$nomesPacote = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($item in $itensPacote) { [void]$nomesPacote.Add($item.Name) }
+# So saem da pasta do ACE os itens que o pacote repoe e os binarios antigos do proprio app.
+function Test-ItemSubstituivel($item) {
+  if (Test-ItemProtegido $item.Name) { return $false }
+  return $nomesPacote.Contains($item.Name) -or (-not $item.PSIsContainer -and $item.Name -match '\.(dll|pdb|deps\.json|runtimeconfig\.json)$')
+}
 if (Test-Path -LiteralPath $backupDir) {
+  # Backup residual pode guardar a unica copia de um item: recupera antes de descartar.
+  foreach ($item in @(Get-ChildItem -LiteralPath $backupDir -Force)) {
+    $destino = Join-Path $AppDir $item.Name
+    if (-not (Test-Path -LiteralPath $destino)) {
+      Move-Item -LiteralPath $item.FullName -Destination $destino -Force
+    }
+  }
   Remove-Item -LiteralPath $backupDir -Recurse -Force
 }
 [System.IO.Directory]::CreateDirectory($backupDir) | Out-Null
+$instalados = New-Object 'System.Collections.Generic.List[string]'
 try {
-  Get-ChildItem -LiteralPath $AppDir -Force | Where-Object { -not (Test-ItemProtegido $_.Name) } | ForEach-Object {
-    Move-Item -LiteralPath $_.FullName -Destination (Join-Path $backupDir $_.Name) -Force
+  foreach ($item in @(Get-ChildItem -LiteralPath $AppDir -Force | Where-Object { Test-ItemSubstituivel $_ })) {
+    Move-Item -LiteralPath $item.FullName -Destination (Join-Path $backupDir $item.Name) -Force
   }
-  Get-ChildItem -LiteralPath $srcDir -Force | Where-Object { -not (Test-ItemProtegido $_.Name) } | ForEach-Object {
-    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $AppDir $_.Name) -Recurse -Force
-  }
-  if (Test-Path -LiteralPath $backupDir) {
-    Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+  foreach ($item in $itensPacote) {
+    $instalados.Add($item.Name)
+    Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $AppDir $item.Name) -Recurse -Force
   }
 } catch {
-  Get-ChildItem -LiteralPath $AppDir -Force -ErrorAction SilentlyContinue | Where-Object { -not (Test-ItemProtegido $_.Name) } | ForEach-Object {
-    Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+  # Desfaz somente o que esta execucao instalou e devolve somente o que ela moveu.
+  foreach ($nome in $instalados) {
+    Remove-Item -LiteralPath (Join-Path $AppDir $nome) -Recurse -Force -ErrorAction SilentlyContinue
   }
-  if (Test-Path -LiteralPath $backupDir) {
-    Get-ChildItem -LiteralPath $backupDir -Force -ErrorAction SilentlyContinue | ForEach-Object {
-      Move-Item -LiteralPath $_.FullName -Destination (Join-Path $AppDir $_.Name) -Force
+  $restaurouTudo = $true
+  foreach ($item in @(Get-ChildItem -LiteralPath $backupDir -Force)) {
+    $destino = Join-Path $AppDir $item.Name
+    try {
+      if (Test-Path -LiteralPath $destino) { throw "Destino ocupado: $destino" }
+      Move-Item -LiteralPath $item.FullName -Destination $destino -Force
+    } catch {
+      $restaurouTudo = $false
     }
+  }
+  if ($restaurouTudo) {
     Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
   }
   exit 1
 }
+Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
 if (-not $NoRelaunch -and (Test-Path -LiteralPath $ExePath)) {
   Start-Process -FilePath $ExePath -WorkingDirectory $AppDir
 }
@@ -252,26 +281,44 @@ if (Test-Path -LiteralPath $StagingDir) {
         var backupDir = Path.Combine(appDir, PastaBackup);
         var protegidos = ResolverItensProtegidos(appDir, caminhosDadosUsuario);
 
-        if (Directory.Exists(backupDir))
+        if (!ValidarEstruturaPacoteExtraido(srcDir))
         {
-            Directory.Delete(backupDir, recursive: true);
+            throw new InvalidOperationException("Pacote de atualização sem ACE.exe.");
         }
+
+        var itensPacote = Directory.GetFileSystemEntries(srcDir)
+            .Where(e => !EhItemProtegido(Path.GetFileName(e), protegidos))
+            .ToArray();
+        var nomesPacote = itensPacote
+            .Select(e => Path.GetFileName(e))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        RecuperarBackupResidual(appDir, backupDir);
         Directory.CreateDirectory(backupDir);
 
+        var instalados = new List<string>();
         try
         {
-            MoverNaoProtegidos(appDir, backupDir, protegidos);
-            CopiarNaoProtegidos(srcDir, appDir, copiadorCustom, protegidos);
-            if (Directory.Exists(backupDir))
+            foreach (var entry in Directory.GetFileSystemEntries(appDir))
             {
-                Directory.Delete(backupDir, recursive: true);
+                if (EhItemSubstituivel(entry, nomesPacote, protegidos))
+                {
+                    MoverItem(entry, Path.Combine(backupDir, Path.GetFileName(entry)));
+                }
+            }
+            foreach (var entry in itensPacote)
+            {
+                var alvo = Path.Combine(appDir, Path.GetFileName(entry));
+                instalados.Add(alvo);
+                CopiarItem(entry, alvo, copiadorCustom);
             }
         }
         catch
         {
-            RestaurarBackup(appDir, backupDir, protegidos);
+            DesfazerSubstituicao(appDir, backupDir, instalados);
             throw;
         }
+        TentarExcluir(backupDir);
     }
 
     public static string GerarScriptSubstituicaoPs1(
@@ -365,111 +412,115 @@ if (Test-Path -LiteralPath $StagingDir) {
         return true;
     }
 
-    private static void MoverNaoProtegidos(
-        string origem,
-        string destino,
+    /// <summary>Só saem da pasta do ACE os itens que o pacote repõe e os binários antigos do próprio app.</summary>
+    private static bool EhItemSubstituivel(
+        string caminho,
+        IReadOnlySet<string> nomesPacote,
         IReadOnlySet<string> protegidos)
     {
-        foreach (var entry in Directory.EnumerateFileSystemEntries(origem))
+        var nome = Path.GetFileName(caminho);
+        if (EhItemProtegido(nome, protegidos))
         {
-            var nome = Path.GetFileName(entry);
-            if (EhItemProtegido(nome, protegidos))
-            {
-                continue;
-            }
-            var alvo = Path.Combine(destino, nome);
-            if (Directory.Exists(entry))
-            {
-                Directory.Move(entry, alvo);
-            }
-            else
-            {
-                File.Move(entry, alvo, overwrite: true);
-            }
+            return false;
         }
+        return nomesPacote.Contains(nome)
+            || (File.Exists(caminho)
+                && SufixosBinariosApp.Any(s => nome.EndsWith(s, StringComparison.OrdinalIgnoreCase)));
     }
 
-    private static void CopiarNaoProtegidos(
-        string origem,
-        string destino,
-        Func<string, string, bool>? copiadorCustom,
-        IReadOnlySet<string> protegidos)
+    /// <summary>Um backup residual pode guardar a única cópia de um item: recupera antes de descartar.</summary>
+    private static void RecuperarBackupResidual(string appDir, string backupDir)
     {
-        foreach (var entry in Directory.EnumerateFileSystemEntries(origem))
+        if (!Directory.Exists(backupDir))
         {
-            var nome = Path.GetFileName(entry);
-            if (EhItemProtegido(nome, protegidos))
+            return;
+        }
+        foreach (var entry in Directory.GetFileSystemEntries(backupDir))
+        {
+            var alvo = Path.Combine(appDir, Path.GetFileName(entry));
+            if (!Path.Exists(alvo))
             {
-                continue;
-            }
-            var alvo = Path.Combine(destino, nome);
-            if (Directory.Exists(entry))
-            {
-                Directory.CreateDirectory(alvo);
-                CopiarNaoProtegidos(entry, alvo, copiadorCustom, protegidos);
-            }
-            else
-            {
-                if (copiadorCustom is not null)
-                {
-                    if (!copiadorCustom(entry, alvo))
-                    {
-                        throw new IOException($"Falha simulada ao copiar arquivo de atualização: {nome}");
-                    }
-                }
-                else
-                {
-                    File.Copy(entry, alvo, overwrite: true);
-                }
+                MoverItem(entry, alvo);
             }
         }
+        Directory.Delete(backupDir, recursive: true);
     }
 
-    private static void RestaurarBackup(
-        string appDir,
-        string backupDir,
-        IReadOnlySet<string> protegidos)
+    /// <summary>Remove somente o que esta execução instalou e devolve somente o que ela moveu.</summary>
+    private static void DesfazerSubstituicao(string appDir, string backupDir, IEnumerable<string> instalados)
     {
-        foreach (var entry in Directory.EnumerateFileSystemEntries(appDir))
+        foreach (var alvo in instalados)
         {
-            var nome = Path.GetFileName(entry);
-            if (EhItemProtegido(nome, protegidos))
-            {
-                continue;
-            }
+            TentarExcluir(alvo);
+        }
+
+        var restaurouTudo = true;
+        foreach (var entry in Directory.GetFileSystemEntries(backupDir))
+        {
             try
             {
-                if (Directory.Exists(entry))
-                {
-                    Directory.Delete(entry, recursive: true);
-                }
-                else
-                {
-                    File.Delete(entry);
-                }
+                MoverItem(entry, Path.Combine(appDir, Path.GetFileName(entry)));
             }
             catch
             {
-                // Melhor esforço na limpeza parcial antes do restore.
+                // Mantém o item no backup para a próxima execução recuperar.
+                restaurouTudo = false;
             }
         }
-
-        if (Directory.Exists(backupDir))
+        if (restaurouTudo)
         {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(backupDir))
+            TentarExcluir(backupDir);
+        }
+    }
+
+    private static void MoverItem(string origem, string destino)
+    {
+        if (Directory.Exists(origem))
+        {
+            Directory.Move(origem, destino);
+        }
+        else
+        {
+            File.Move(origem, destino);
+        }
+    }
+
+    private static void CopiarItem(string origem, string destino, Func<string, string, bool>? copiadorCustom)
+    {
+        if (Directory.Exists(origem))
+        {
+            Directory.CreateDirectory(destino);
+            foreach (var entry in Directory.GetFileSystemEntries(origem))
             {
-                var nome = Path.GetFileName(entry);
-                var alvo = Path.Combine(appDir, nome);
-                if (Directory.Exists(entry))
-                {
-                    Directory.Move(entry, alvo);
-                }
-                else
-                {
-                    File.Move(entry, alvo, overwrite: true);
-                }
+                CopiarItem(entry, Path.Combine(destino, Path.GetFileName(entry)), copiadorCustom);
             }
-            Directory.Delete(backupDir, recursive: true);
+        }
+        else if (copiadorCustom is null)
+        {
+            File.Copy(origem, destino, overwrite: true);
+        }
+        else if (!copiadorCustom(origem, destino))
+        {
+            throw new IOException($"Falha simulada ao copiar arquivo de atualização: {Path.GetFileName(origem)}");
+        }
+    }
+
+    private static void TentarExcluir(string caminho)
+    {
+        try
+        {
+            if (Directory.Exists(caminho))
+            {
+                Directory.Delete(caminho, recursive: true);
+            }
+            else
+            {
+                File.Delete(caminho);
+            }
+        }
+        catch
+        {
+            // Melhor esforço: um resíduo não invalida a troca nem a restauração dos demais itens.
         }
     }
 }
