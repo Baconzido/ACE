@@ -6,7 +6,7 @@ namespace Ace.Domain;
 /// <summary>Padrões e funções puras de sanitização técnica, batches, temporadas e idiomas de releases.</summary>
 public static partial class ReleaseSanitizacao
 {
-    private const int RegexTimeoutMs = 100;
+    private const int RegexTimeoutMs = 1000;
 
     private static readonly Dictionary<string, int> MapaRomanos = new(StringComparer.OrdinalIgnoreCase)
     {

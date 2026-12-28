@@ -6,7 +6,7 @@ namespace Ace.Domain;
 /// <summary>Resolvedor determinístico e puro de arquivos individuais dentro de pacotes Batch.</summary>
 public static partial class BatchFileResolver
 {
-    private const int RegexTimeoutMs = 100;
+    private const int RegexTimeoutMs = 1000;
 
     public static readonly IReadOnlySet<string> ExtensoesVideoSuportadas =
         new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".mkv", ".mp4", ".avi", ".m4v" };

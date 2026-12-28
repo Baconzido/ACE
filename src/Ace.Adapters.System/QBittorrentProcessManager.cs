@@ -445,7 +445,7 @@ public sealed class QBittorrentProcessManager : IManagedQBittorrentPort, IDispos
         try
         {
             using var handler = new HttpClientHandler { UseCookies = false };
-            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(800) };
+            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(2000) };
             using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{porta}/api/v2/auth/login")
             {
                 Content = new FormUrlEncodedContent(

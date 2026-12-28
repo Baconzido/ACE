@@ -181,15 +181,31 @@ public sealed class QBittorrentManagedTests : IDisposable
             using (client)
             await using (var stream = client.GetStream())
             {
-                var buffer = new byte[4096];
-                var lidos = await stream.ReadAsync(buffer, ct);
-                var reqTexto = global::System.Text.Encoding.UTF8.GetString(buffer, 0, lidos);
+                var buffer = new byte[8192];
+                var totalLidos = 0;
+                var reqTexto = string.Empty;
+                while (totalLidos < buffer.Length)
+                {
+                    var lidos = await stream.ReadAsync(buffer.AsMemory(totalLidos), ct);
+                    if (lidos == 0)
+                    {
+                        break;
+                    }
+                    totalLidos += lidos;
+                    reqTexto = global::System.Text.Encoding.UTF8.GetString(buffer, 0, totalLidos);
+                    var sepIdx = reqTexto.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                    if (sepIdx >= 0 && reqTexto.Contains("username=", StringComparison.Ordinal))
+                    {
+                        break;
+                    }
+                }
                 var autenticado = reqTexto.Contains($"username={Uri.EscapeDataString(usuarioEsperado)}", StringComparison.Ordinal)
                     && reqTexto.Contains($"password={Uri.EscapeDataString(senhaEsperada)}", StringComparison.Ordinal);
                 var corpo = autenticado ? "Ok." : "Fails.";
                 var resp = $"HTTP/1.1 200 OK\r\nServer: qBittorrent\r\nContent-Type: text/plain\r\nContent-Length: {corpo.Length}\r\nConnection: close\r\n\r\n{corpo}";
                 var respBytes = global::System.Text.Encoding.ASCII.GetBytes(resp);
                 await stream.WriteAsync(respBytes, ct);
+                await stream.FlushAsync(ct);
             }
         }
     }

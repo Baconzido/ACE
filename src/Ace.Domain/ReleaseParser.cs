@@ -6,7 +6,7 @@ namespace Ace.Domain;
 /// <summary>Parser determinístico de nomenclatura de releases de animes (Nyaa / Fansubs).</summary>
 public static partial class ReleaseParser
 {
-    private const int RegexTimeoutMs = 100;
+    private const int RegexTimeoutMs = 1000;
 
     [GeneratedRegex(@"\b(2160p|1080p|720p|480p)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeoutMs)]
     private static partial Regex ReResolucaoRegex();
