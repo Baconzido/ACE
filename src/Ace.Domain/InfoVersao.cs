@@ -3,7 +3,7 @@ namespace Ace.Domain;
 /// <summary>Metadados centralizados de versão e URLs oficiais do ACE.</summary>
 public static class InfoVersao
 {
-    public const string Numero = "2.0.0";
+    public const string Numero = "2.0.1";
     public const string NomeApp = "ACE";
     public const string DescricaoTitulo = "Acervo Central de Entretenimento";
 
